@@ -300,7 +300,7 @@ final class Store {
 
 @MainActor @Observable
 final class SyncJob {
-    private(set) var progress = Syncer.Progress() { didSet { if progress.phase != oldValue.phase { time() } } }
+    private(set) var progress = Syncer.Progress() { didSet { if progress.phase != oldValue.phase || progress.wait != oldValue.wait { time() } } }
     private(set) var isRunning = false
     @ObservationIgnored private var stop = Flag()
     @ObservationIgnored private var after: [() -> Void] = []
@@ -310,28 +310,43 @@ final class SyncJob {
         func set() { lock.lock(); on = true; lock.unlock() }
     }
 
-    var fraction: Double? { progress.total > 0 && progress.phase != .finishing ? Double(progress.done) / Double(progress.total) : nil }
+    var fraction: Double? { progress.total > 0 && progress.phase != .finishing && (progress.wait == nil || progress.done > 0) ? Double(progress.done) / Double(progress.total) : nil }
     var title: String {
         if stop.isSet { return "Stopping" }
         switch progress.phase {
-        case .looking: return isSlow ? "If the Mac asks, click Allow" : "Looking through the folders"
-        case .covers: return isSlow && progress.done == 0 ? "If the Mac asks, click Allow" : "Finding album covers"
+        // Whether a folder is already allowed cannot be checked, so the hint waits until opening one takes long.
+        case .looking: return progress.wait == .permission && isSlow ? "If the Mac asks, click Allow" : "Looking through the folders"
+        case .covers:
+            switch progress.wait {
+            case .permission: return "If the Mac asks, click Allow"
+            case .musicLibrary: return "Waiting for the Music library"
+            case .musicApp: return "Waiting for the Music app"
+            case nil: return "Finding album covers"
+            }
         case .music: return progress.total == 0 ? "Checking music" : "Copying music, \(progress.done) of \(progress.total)"
         case .games: return "Copying games, \(progress.done) of \(progress.total)"
         case .finishing: return "Updating the library"
         }
     }
 
-    /// The Mac holds the first look inside a folder or the Music library until someone answers its question.
+    /// The line under the title: the song or game at hand, or why nothing seems to happen.
+    var detail: String {
+        if progress.wait == .musicLibrary, isSlow, !stop.isSet { return "This can take a few minutes" }
+        return progress.current.isEmpty ? " " : progress.current
+    }
+
+    /// The same step has gone on for more than a few seconds.
     private var isSlow = false
+    @ObservationIgnored private var step = 0
     init() {
         isRunning = true
         time()
     }
     private func time() {
         isSlow = false
-        let phase = progress.phase
-        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in if self?.progress.phase == phase { self?.isSlow = true } }
+        step += 1
+        let now = step
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in if self?.step == now { self?.isSlow = true } }
     }
     func cancel() { stop.set(); progress.current = "" }
     func whenDone(_ f: @escaping () -> Void) { if isRunning { after.append(f) } else { f() } }

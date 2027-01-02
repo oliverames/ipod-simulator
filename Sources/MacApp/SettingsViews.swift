@@ -96,7 +96,7 @@ private struct SyncSection: View {
                 VStack(alignment: .leading, spacing: 4) {
                     if let job {
                         ProgressView(value: job.fraction) { Text(job.title).monospacedDigit() }.id(job.fraction == nil)
-                        Text(job.progress.current.isEmpty ? " " : job.progress.current).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        Text(job.detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     } else if let s = r.sync {
                         if let p = s.problem { Label(p, systemImage: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor) }
                         Text("Last synced \(s.date.formatted(.relative(presentation: .named)))")

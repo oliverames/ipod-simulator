@@ -10,7 +10,9 @@ import IPodLibrary
 public final class Syncer {
     public struct Progress: Equatable, Sendable {
         public enum Phase: Sendable { case looking, music, covers, games, finishing }
-        public var phase = Phase.looking, done = 0, total = 0, current = "", freeBytes = 0
+        /// What holds the work up: an answer to the Mac's question, or something that is slow to open.
+        public enum Wait: Sendable { case permission, musicLibrary, musicApp }
+        public var phase = Phase.looking, done = 0, total = 0, current = "", freeBytes = 0, wait: Wait?
         public init(phase: Phase = .looking, done: Int = 0, total: Int = 0, current: String = "", freeBytes: Int = 0) {
             self.phase = phase; self.done = done; self.total = total; self.current = current; self.freeBytes = freeBytes
         }
@@ -42,9 +44,7 @@ public final class Syncer {
     private struct Found: Sendable { let url: URL, source: String }
 
     /// A file counts as the same one while its place, size and date stay the same.
-    private static func look(_ folder: URL) throws -> [Found] {
-        // A missing folder must not read as an empty one, which would clear the iPod.
-        guard (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) != nil else { throw Failure.unreadable(folder.lastPathComponent) }
+    private static func look(_ folder: URL) -> [Found] {
         let keys: Set<URLResourceKey> = [.fileSizeKey, .contentModificationDateKey]
         let walk = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles, .skipsPackageDescendants])
         var out: [Found] = []
@@ -71,8 +71,16 @@ public final class Syncer {
                     report: @escaping @Sendable (Progress) -> Void) async throws -> Outcome {
         var result = Outcome(), p = Progress(freeBytes: storage.volume.freeBytes)
         report(p)
-        let found = try music?.flatMap(Self.look).prefix(limit ?? .max)
-        for g in games ?? [] where (try? FileManager.default.contentsOfDirectory(atPath: g.path)) == nil { throw Failure.unreadable(g.lastPathComponent) }
+        /// A missing folder must not read as an empty one, which would clear the iPod. The Mac holds this first look until someone answers its question.
+        func open(_ folder: URL) throws {
+            p.wait = .permission
+            report(p)
+            guard (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) != nil else { throw Failure.unreadable(folder.lastPathComponent) }
+            p.wait = nil
+            report(p)
+        }
+        let found = try music?.flatMap { f in try open(f); return Self.look(f) }.prefix(limit ?? .max)
+        for g in games ?? [] { try open(g) }
         let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("iPodSim-sync-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: scratch) }
@@ -170,7 +178,8 @@ public final class Syncer {
         report(p)
         let covers = Covers()
         var searchesMusic = bare.contains { !storage.askedForCover.contains($0.source) }
-        if searchesMusic { searchesMusic = await covers.openLibrary(cancelled: cancelled) }
+        func wait(_ w: Progress.Wait?) { if p.wait != w { p.wait = w; report(p) } }
+        if searchesMusic { searchesMusic = await covers.openLibrary(cancelled: cancelled, waiting: wait) }
         var ask: [String: Track] = [:]
         for t in bare {
             if cancelled() { result.cancelled = true; return }
@@ -189,7 +198,7 @@ public final class Syncer {
         covers.summarize()
         result.changed = true
         var given = 0, open = Set(ask.values.map(\.source))
-        let answer = ask.isEmpty ? .complete : await Covers.askMusic(ask.keys.sorted(), cancelled: cancelled, found: { id, picture in
+        let answer = ask.isEmpty ? .complete : await Covers.askMusic(ask.keys.sorted(), cancelled: cancelled, waiting: wait, found: { id, picture in
             if let t = ask[id], set(picture, of: t) { given += 1 }
         }, done: { ids in
             for id in ids { if let t = ask[id] { open.remove(t.source) } }
