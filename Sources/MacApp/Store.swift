@@ -51,6 +51,8 @@ final class Store {
     private(set) var syncs: [UUID: SyncJob] = [:]
     /// iPods whose folders changed while they were in use.
     private(set) var waiting: Set<UUID> = []
+    /// Whether each iPod's disk has a keybag, for those looked at so far.
+    private(set) var keybags: [UUID: Bool] = [:]
     var problem: String?
 
     let home: URL
@@ -192,6 +194,7 @@ final class Store {
             try DiskImage.create(path: disk(id).path, firmware: firmware.data, bytes: r.capacity * 1_000_000_000, blockSize: r.model.sectorSize)
             try? FileManager.default.removeItem(at: picture(id))
             edit(id) { $0.sync = nil }
+            keybags[id] = nil
             measure(id)
             if again { sessions[id]?.start() }
         } catch { problem = error.localizedDescription }
@@ -271,6 +274,14 @@ final class Store {
     }
     func syncAtLaunch() { for r in iPods where r.syncsByItself { sync(r.id) } }
 
+    /// Looks on the disk itself, because a keybag can also get there without the app.
+    func checkKeybag(_ id: UUID) async {
+        guard self[id] != nil, syncs[id]?.isRunning != true else { return }
+        let path = disk(id).path
+        let found = await Task.detached { try? FATVolume(DiskImage(path: path)).hasKeybag }.value
+        keybags[id] = found
+    }
+
     /// Copies IC-Info.sidb from the Clickwheel Games archive onto this iPod's disk,
     /// so that games bought from the iTunes Store open without iTunes authorizing them.
     /// The keybag was written for an iPod whose identity matches a fresh simulator iPod
@@ -293,8 +304,9 @@ final class Store {
         defer { if again { s?.start() } }
         let disk = try DiskImage(path: disk(id).path)
         let volume = try FATVolume(disk)
-        try volume.write("iPod_Control/iTunes/IC-Info.sidb", d)
+        try volume.write(FATVolume.keybag, d)
         volume.flush()
+        keybags[id] = volume.hasKeybag
     }
 }
 
