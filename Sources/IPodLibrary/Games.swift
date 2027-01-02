@@ -21,6 +21,12 @@ public struct Game: Identifiable, Equatable, Codable, Sendable {
         return switch keybag { case true?: .keybagInstalled; case false?: .needsKeybag; case nil: .unknown }
     }
 
+    /// Which of the games on an iPod came from setup, for iPods saved before that was recorded: those that are in none of the
+    /// chosen folders. This also keeps games whose folder was just taken off the list, because deleting the wrong ones cannot be undone.
+    public static func fromSetup(_ games: [Game], folders: [String]) -> [Game] {
+        games.filter { g in !folders.contains { f in g.folder.map { $0.path == f || $0.path.hasPrefix(f + "/") } ?? false } }
+    }
+
     private struct Manifest: Decodable {
         struct Platform: Decodable { let PlatformID: Int?, ExecutablePath: String? }
         let GUID: String?, Name: String?, Version: String?, Platforms: [Platform]?

@@ -229,7 +229,9 @@ private struct GamesTab: View {
                         }
                         .labelStyle(.iconOnly)
                         .help("Select the archive folder that holds the game folders plus IC-Info.sidb.")
-                } header: { Text("Keybag") }
+                } header: { Text("Keybag") } footer: {
+                    if store.syncs[r.id]?.isRunning == true { Text("A keybag you choose now is added when the sync is done.") }
+                }
             }
             Skipped(items: r.skipped(.games))
         }

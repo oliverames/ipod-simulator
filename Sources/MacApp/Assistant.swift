@@ -81,16 +81,18 @@ struct Assistant: View {
                 catch { store.problem = "The keybag was not installed: \(error.localizedDescription). Add it in Settings → Games." }
             }
             store.sync(id)
-            // Once the sync has finished, remove the staging folder and clear the
-            // record's game references so later syncs leave the iPod's games alone.
-            Task { @MainActor in
-                while store.syncs[id]?.isRunning == true { try? await Task.sleep(nanoseconds: 500_000_000) }
+            // Once the sync has finished, remove the staging folder, take setup's folders
+            // off the list and note which games came from them, so that later syncs keep those.
+            let setup = record.games
+            let finish = {
                 if let staging = viewModel.stagingRoot {
                     try? FileManager.default.removeItem(at: staging)
                     viewModel.stagingRoot = nil
                 }
-                store.edit(id) { if !$0.games.isEmpty { $0.games = []; $0.keepsGames = true } }
+                guard !setup.isEmpty else { return }
+                store.edit(id) { $0.games.removeAll { setup.contains($0) }; $0.keptGames = $0.sync?.games ?? [] }
             }
+            if let job = store.syncs[id] { job.whenDone(finish) } else { finish() }
             dismiss()
             created(id)
         } catch { problem = error.localizedDescription }

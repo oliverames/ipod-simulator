@@ -44,7 +44,7 @@ do {
                                                 games: games.isEmpty ? nil : games, limit: limit) { p in
             if p.phase == .music, p.done % 100 == 0 { print("\(p.done) of \(p.total), \(p.freeBytes / 1_000_000) MB free") }
         }
-        print("songs \(r.songs), movies \(r.movies), photos \(r.photos), added \(r.added), removed \(r.removed), converted \(r.converted), games \(r.games.count), \(r.freeBytes / 1_000_000) MB free, \(Int(Date().timeIntervalSince(start))) s")
+        print("songs \(r.songs), movies \(r.movies), photos \(r.photos), added \(r.added), removed \(r.removed), converted \(r.converted), games \(r.games?.count ?? 0), \(r.freeBytes / 1_000_000) MB free, \(Int(Date().timeIntervalSince(start))) s")
         for (why, n) in Dictionary(grouping: r.skipped, by: \.reason).mapValues(\.count).sorted(by: { $0.value > $1.value }) { print("  skipped \(n): \(why)") }
     case "add" where a.count >= 3:
         let storage = try IPodStorage(disk)

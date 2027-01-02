@@ -102,6 +102,8 @@ public final class IPodStorage {
     }
 
     public func gamesOnIPod() -> [String] { ((try? volume.list(Self.games)) ?? []).filter(\.isDirectory).map(\.name) }
+    /// What a folder sync has to take off: games that are no longer in the folders. `kept` are the ones from setup, which has no folder to compare with.
+    public func outdatedGames(wanted: Set<String>, kept: Set<String>) -> Set<String> { Set(gamesOnIPod()).subtracting(wanted).subtracting(kept) }
     public func removeGame(_ id: String) throws { try volume.remove(Self.games + "/" + id); volume.flush() }
 
     private static let photoIndex = control + "/iPodSimPhotos.json"

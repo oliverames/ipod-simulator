@@ -40,8 +40,8 @@ struct IPodRecord: Codable, Identifiable, Equatable {
     var photos: [FolderReference] { get { photoFolders ?? [] } set { photoFolders = newValue } }
     /// Everything that a sync reads.
     var folders: [FolderReference] { music + movies + photos + games }
-    /// Set when the games came from setup, which keeps no folder for them. Syncs then leave them alone.
-    var keepsGames: Bool?
+    /// The games that came from setup, which keeps no folder for them. Syncs leave them alone.
+    var keptGames: [Game]? = [] // absent on iPods saved before this was recorded
     var syncsByItself = false, sync: Sync?
     var usedBytes = 0, totalBytes = 0
     var scale = 2, volume = 1.0, sound = true
@@ -92,6 +92,7 @@ final class Store {
         for f in all {
             guard let d = try? Data(contentsOf: f.appendingPathComponent("iPod.json")), var r = try? JSONDecoder().decode(IPodRecord.self, from: d) else { continue }
             if folders[r.id] != nil { r.id = UUID() } // a copy made in Finder
+            if r.keptGames == nil { r.keptGames = Game.fromSetup(r.sync?.games ?? [], folders: r.games.map(\.path)) }
             folders[r.id] = f
             iPods.append(r)
         }
@@ -193,6 +194,8 @@ final class Store {
     /// Gives the iPod a new, empty disk. The old one goes to the Trash.
     func erase(_ id: UUID) {
         guard let r = self[id] else { return }
+        // A sync can begin by itself while the question is up, and it would go on writing to the old disk.
+        guard syncs[id]?.isRunning != true else { problem = "\u{201C}\(r.name)\u{201D} is syncing. Erase it when the sync is done."; return }
         let again = sessions[id]?.isOn == true
         sessions[id]?.turnOff()
         do {
@@ -201,7 +204,7 @@ final class Store {
             if FileManager.default.fileExists(atPath: disk(id).path) { try FileManager.default.trashItem(at: disk(id), resultingItemURL: nil) }
             try DiskImage.create(path: disk(id).path, firmware: firmware.data, bytes: r.capacity * 1_000_000_000, blockSize: r.model.sectorSize)
             try? FileManager.default.removeItem(at: picture(id))
-            edit(id) { $0.sync = nil; $0.keepsGames = nil }
+            edit(id) { $0.sync = nil; $0.keptGames = [] }
             keybags[id] = nil
             measure(id)
             if again { sessions[id]?.start() }
@@ -256,7 +259,7 @@ final class Store {
                 case .success(let o):
                     self.edit(id) {
                         $0.sync = .init(songs: o.songs, added: o.added, removed: o.removed, converted: o.converted,
-                                        games: !r.games.isEmpty ? o.games : r.keepsGames == true ? r.sync?.games ?? [] : [], skipped: o.skipped,
+                                        games: o.games ?? r.sync?.games ?? [], skipped: o.skipped,
                                         problem: o.cancelled ? "The last sync was stopped before it finished." : nil,
                                         movies: o.movies, photos: r.photos.isEmpty ? 0 : o.photos)
                         $0.totalBytes = o.totalBytes; $0.usedBytes = o.totalBytes - o.freeBytes
@@ -292,6 +295,19 @@ final class Store {
         keybags[id] = found
     }
 
+    /// Waits for a sync to end and puts a running iPod away, so that the disk has no other writer. Tells whether the iPod was on.
+    /// The caller has to write before it waits for anything else.
+    private func freeDisk(_ id: UUID) async -> Bool {
+        var wasOn = false
+        while true { // one can begin while the other is waited for
+            if let job = syncs[id], job.isRunning { await withCheckedContinuation { c in job.whenDone { c.resume() } } }
+            else if let s = sessions[id], s.isOn || s.isSaving {
+                wasOn = wasOn || s.isOn
+                await withCheckedContinuation { c in s.suspend { c.resume() } }
+            } else { return wasOn }
+        }
+    }
+
     /// Copies IC-Info.sidb from the Clickwheel Games archive onto this iPod's disk,
     /// so that games bought from the iTunes Store open without iTunes authorizing them.
     /// The keybag was written for an iPod whose identity matches a fresh simulator iPod
@@ -305,13 +321,9 @@ final class Store {
             throw NSError(domain: NSCocoaErrorDomain, code: NSFileReadNoSuchFileError,
                           userInfo: [NSLocalizedDescriptionKey: "IC-Info.sidb not found in \(archiveDir.path)"])
         }
-        let s = sessions[id]
-        var again = false
-        if let s, s.isOn || s.isSaving {
-            again = true
-            try await withCheckedThrowingContinuation { c in s.suspend { c.resume() } }
-        }
-        defer { if again { s?.start() } }
+        let again = await freeDisk(id)
+        defer { if again { sessions[id]?.start() } }
+        guard self[id] != nil else { throw CocoaError(.fileNoSuchFile) } // removed while waiting
         let disk = try DiskImage(path: disk(id).path), state = state(id)
         disk.beforeFirstWrite = { try? FileManager.default.removeItem(at: state) }
         let volume = try FATVolume(disk)
@@ -362,8 +374,8 @@ final class SyncJob {
     func whenDone(_ f: @escaping () -> Void) { if isRunning { after.append(f) } else { f() } }
 
     fileprivate func start(disk: URL, state: URL, record r: IPodRecord, done: @escaping (Result<Syncer.Outcome, Error>) -> Void) {
-        let music = r.music.map(\.url), movies = r.movies.map(\.url), photos = r.photos.map(\.url), games = r.games.map(\.url), known = r.sync?.skipped ?? [], stop = stop
-        let hadMusic = !r.music.isEmpty || (r.sync?.songs ?? 0) > 0, hadGames = !r.games.isEmpty || r.keepsGames != true && !(r.sync?.games ?? []).isEmpty
+        let music = r.music.map(\.url), movies = r.movies.map(\.url), photos = r.photos.map(\.url), games = r.games.map(\.url), kept = r.keptGames ?? [], known = r.sync?.skipped ?? [], stop = stop
+        let hadMusic = !r.music.isEmpty || (r.sync?.songs ?? 0) > 0, hadGames = !r.games.isEmpty || (r.sync?.games ?? []).contains { g in !kept.contains { $0.id == g.id } }
         let hadMovies = !r.movies.isEmpty || (r.sync?.movies ?? 0) > 0, hadPhotos = !r.photos.isEmpty || (r.sync?.photos ?? 0) > 0
         let box = Latest { [weak self] p in self?.progress = p }
         Task.detached(priority: .userInitiated) {
@@ -375,7 +387,7 @@ final class SyncJob {
                 let storage = try IPodStorage(image)
                 storage.name = r.name
                 let o = try await Syncer(storage).run(music: hadMusic ? music : nil, movies: hadMovies ? movies : nil, photos: hadPhotos ? photos : nil,
-                                                      games: hadGames ? games : nil, skipped: known,
+                                                      games: hadGames ? games : nil, kept: kept, skipped: known,
                                                       cancelled: { stop.isSet }, report: { box.send($0) })
                 result = .success(o)
             } catch { result = .failure(error) }
