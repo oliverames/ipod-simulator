@@ -1,5 +1,5 @@
 #!/bin/bash
-# Makes a notarized disk image in .build/release-files: VERSION=0.2.0 BUILD=2 scripts/release.sh
+# Makes a notarized disk image in .build/release-files: VERSION="1.0 Beta 1" BUILD=6 scripts/release.sh
 # Needs a Developer ID certificate, and a notarytool keychain profile named in NOTARY_PROFILE.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -21,7 +21,7 @@ ln -s /Applications "$out/disk/Applications"
 ditto -c -k --keepParent "$out/disk/iPod Simulator.app" "$out/app.zip"
 xcrun notarytool submit "$out/app.zip" "${profile[@]}" --wait
 xcrun stapler staple "$out/disk/iPod Simulator.app"
-dmg="$out/iPod-Simulator-$VERSION.dmg"
+dmg="$out/iPod-Simulator-${VERSION// /-}.dmg"
 hdiutil create -quiet -volname "iPod Simulator" -srcfolder "$out/disk" -format UDZO "$dmg"
 codesign --sign "$identity" --timestamp "$dmg"
 xcrun notarytool submit "$dmg" "${profile[@]}" --wait
