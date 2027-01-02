@@ -84,8 +84,8 @@ Hold a key to hold the button. You can also click and drag on the iPod's own whe
 | Area | What you get |
 | --- | --- |
 | Music | MP3, AAC and Apple Lossless with album covers. FLAC, WAV and AIFF are converted to AAC as they're copied. |
-| Movies | H.264 and MPEG-4, tested on the 5.5G. Movies the iPod can't play are converted as they're copied, if the Mac can read them. |
-| Photos | Albums and slideshows, tested on the 5.5G. Each folder with photos in it becomes an album. |
+| Movies | H.264 and MPEG-4. Movies the iPod can't play are converted as they're copied, if the Mac can read them. |
+| Photos | Albums and slideshows. Slideshows were tested on the 5.5G only. Each folder with photos in it becomes an album. |
 | Built-in games | Brick, Music Quiz, Parachute and Solitaire |
 | iTunes Store games | Copied and listed, but locked without a matching keybag file (see below) |
 | Extras | Contacts, calendars, notes, clocks and the stopwatch |
