@@ -63,7 +63,7 @@ Look-alike iPods copy the menus. This one emulates the hardware and lets Apple's
 
 1. [Download the latest version](https://github.com/oliverames/ipod-simulator/releases/latest). It needs a Mac with Apple silicon and macOS 27.
 2. Open the disk image and drag iPod Simulator to Applications.
-3. Open it and click New iPod. The assistant downloads the iPod software from Apple, creates an iPod and copies music from a folder you choose. A **Preserved games** step can download the Clickwheel Games Preservation Project archive from GitHub or set up games from a folder you already have.
+3. Open it and click New iPod. The assistant downloads the iPod software from Apple, creates an iPod and copies music, movies and photos from folders you choose. A **Preserved games** step can download the Clickwheel Games Preservation Project archive from GitHub or set up games from a folder you already have.
 
 Your files are only read, never changed. Songs without a cover of their own get it from the album's folder or from the Mac's Music app, which asks for permission the first time.
 
@@ -84,8 +84,8 @@ Hold a key to hold the button. You can also click and drag on the iPod's own whe
 | Area | What you get |
 | --- | --- |
 | Music | MP3, AAC and Apple Lossless with album covers. FLAC, WAV and AIFF are converted to AAC as they're copied. |
-| Movies | H.264 and MPEG-4, tested on the 5.5G. You can't add them in the app yet. |
-| Photos | Albums and slideshows, tested on the 5.5G. You can't add them in the app yet. |
+| Movies | H.264 and MPEG-4, tested on the 5.5G. Movies the iPod can't play are converted as they're copied, if the Mac can read them. |
+| Photos | Albums and slideshows, tested on the 5.5G. Each folder with photos in it becomes an album. |
 | Built-in games | Brick, Music Quiz, Parachute and Solitaire |
 | iTunes Store games | Copied and listed, but locked without a matching keybag file (see below) |
 | Extras | Contacts, calendars, notes, clocks and the stopwatch |
@@ -93,7 +93,8 @@ Hold a key to hold the button. You can also click and drag on the iPod's own whe
 
 **Good to know:**
 
-- **The app copies music and games.** Adding movies and photos during setup is [planned](https://github.com/oliverames/ipod-simulator/issues/10). For now they need the `ipodfiles` command line tool in this repository.
+- **Folders can change later.** An iPod's settings have the same folders for music, movies, photos and games. Files that can't be copied, such as copy-protected ones, are listed there with the reason.
+- **TV shows and music videos** are copied as movies. Listing them under their own menus still needs the `ipodfiles` command line tool in this repository.
 - **Games from the iTunes Store** only open if the iPod has a keybag file, `IC-Info.sidb`, that matches it. The app can install one you already have, but neither this project nor the Preserved games download includes it. Without it, the games show up in the menu and won't start.
 - **Unpacking the Preserved games download** needs 7-Zip, which you can get with `brew install 7zip`.
 - **The iPod classic** is [not possible yet](docs/open-questions.md), because its software is encrypted with a key inside the chip.
