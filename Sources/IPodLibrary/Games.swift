@@ -64,7 +64,7 @@ public struct Game: Identifiable, Equatable, Codable, Sendable {
         var out: [(String, URL)] = []
         let depth = folder.standardizedFileURL.pathComponents.count
         while let f = walk.nextObject() as? URL {
-            guard (try? f.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true, f.lastPathComponent != ".DS_Store" else { continue }
+            guard (try? f.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true, f.lastPathComponent != ".DS_Store", !f.lastPathComponent.hasPrefix("._") else { continue }
             out.append((f.standardizedFileURL.pathComponents.dropFirst(depth).joined(separator: "/"), f))
         }
         return out

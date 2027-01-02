@@ -246,6 +246,7 @@ final class Store {
         let group = DispatchGroup()
         for s in sessions.values where s.isOn || s.isSaving { group.enter(); s.suspend { group.leave() } }
         for j in syncs.values where j.isRunning { group.enter(); j.cancel(); j.whenDone { group.leave() } }
+        if let j = RealIPods.shared.job, j.isRunning { group.enter(); j.cancel(); j.whenDone { group.leave() } }
         group.notify(queue: .main) { self.flush(); done() }
     }
 
