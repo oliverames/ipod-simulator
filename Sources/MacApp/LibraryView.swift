@@ -137,7 +137,7 @@ private struct Card: View {
     private var stored: NSImage? { NSImage(contentsOf: store.picture(record.id)) }
 
     private func status(_ s: Session?) -> some View {
-        let away = FileManager.default.fileExists(atPath: store.state(record.id).path)
+        let away = store.isPutAway(record.id)
         let (text, color): (String, Color) = switch s?.power ?? .off {
         case .on, .starting: (s!.statusText, .green)
         case .saving: ("Saving", .orange)

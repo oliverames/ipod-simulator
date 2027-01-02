@@ -61,6 +61,8 @@ final class Store {
     private(set) var waiting: Set<UUID> = []
     /// Whether each iPod's disk has a keybag, for those looked at so far.
     private(set) var keybags: [UUID: Bool] = [:]
+    /// Counts the keybags added to each iPod.
+    private var keybagsAdded: [UUID: Int] = [:]
     var problem: String?
 
     let home: URL
@@ -85,6 +87,8 @@ final class Store {
     func folder(_ id: UUID) -> URL { folders[id] ?? shelfFolder.appendingPathComponent(id.uuidString) }
     func disk(_ id: UUID) -> URL { folder(id).appendingPathComponent("Disk.img") }
     func state(_ id: UUID) -> URL { folder(id).appendingPathComponent("Saved State") }
+    /// Whether the iPod continues from a saved state at its next start. Adding a keybag removes that state, so views look again then.
+    func isPutAway(_ id: UUID) -> Bool { _ = keybagsAdded[id]; return FileManager.default.fileExists(atPath: state(id).path) }
     func picture(_ id: UUID) -> URL { folder(id).appendingPathComponent("Screen.png") }
 
     private func load() {
@@ -290,9 +294,10 @@ final class Store {
     /// Looks on the disk itself, because a keybag can also get there without the app.
     func checkKeybag(_ id: UUID) async {
         guard self[id] != nil, syncs[id]?.isRunning != true else { return }
-        let path = disk(id).path
+        let path = disk(id).path, added = keybagsAdded[id]
         let found = await Task.detached { try? FATVolume(DiskImage(path: path)).hasKeybag }.value
-        keybags[id] = found
+        // One added meanwhile may have been missed.
+        if keybagsAdded[id] == added { keybags[id] = found }
     }
 
     /// Waits for a sync to end and puts a running iPod away, so that the disk has no other writer. Tells whether the iPod was on.
@@ -330,6 +335,7 @@ final class Store {
         try volume.write(FATVolume.keybag, d)
         volume.flush()
         keybags[id] = volume.hasKeybag
+        keybagsAdded[id, default: 0] += 1
     }
 }
 

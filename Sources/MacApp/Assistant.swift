@@ -187,6 +187,8 @@ struct FolderSection: View {
     let title: String, hint: String, kind: Syncer.Kind
     @Binding var folders: [FolderReference]
     let capacity: Int
+    /// The folders are counted again when a sync ends.
+    var isSyncing = false
     @State private var picking = false
     @State private var counts: [String: String] = [:]
 
@@ -203,7 +205,11 @@ struct FolderSection: View {
                     Button("Remove \(f.name)", systemImage: "minus.circle") { folders.removeAll { $0 == f } }.labelStyle(.iconOnly).buttonStyle(.borderless).help("Remove this folder")
                 }
                 .help((f.url.path as NSString).abbreviatingWithTildeInPath)
-                .task(id: f) { counts[f.path] = await Self.survey(f.url, kind, capacity) }
+                .task(id: Count(folder: f, isSyncing: isSyncing)) {
+                    if isSyncing, counts[f.path] != nil { return }
+                    let text = await Self.survey(f.url, kind, capacity)
+                    if !Task.isCancelled { counts[f.path] = text }
+                }
             }
             Button("Add Folder\u{2026}", systemImage: "plus") { picking = true }
                 .fileImporter(isPresented: $picking, allowedContentTypes: [.folder], allowsMultipleSelection: true) { r in
@@ -212,6 +218,8 @@ struct FolderSection: View {
                 .dropDestination(for: URL.self) { urls, _ in add(urls) }
         } header: { Text(title) } footer: { Text(hint).font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading) }
     }
+
+    private struct Count: Equatable { let folder: FolderReference, isSyncing: Bool }
 
     private func add(_ urls: [URL]) {
         for u in urls where u.hasDirectoryPath { if let f = FolderReference(u), !folders.contains(where: { $0.url == f.url }) { folders.append(f) } }
