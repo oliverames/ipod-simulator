@@ -46,6 +46,7 @@ final class AddJob {
     private(set) var progress = ConnectedIPod.Progress()
     private(set) var outcome: ConnectedIPod.Outcome?
     private(set) var isStopping = false
+    fileprivate private(set) var hadKeybag = false
     var isRunning: Bool { outcome == nil }
     @ObservationIgnored private let stop = SyncJob.Flag()
     @ObservationIgnored private var after: [() -> Void] = []
@@ -54,6 +55,7 @@ final class AddJob {
     func whenDone(_ f: @escaping () -> Void) { if isRunning { after.append(f) } else { f() } }
 
     fileprivate func start(_ offers: [GameOffer], _ keybag: ConnectedIPod.Keybag?, _ iPod: ConnectedIPod, done: @escaping () -> Void) {
+        hadKeybag = keybag != nil
         let stop = stop
         let awake = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "Copying games to an iPod")
         Task.detached(priority: .userInitiated) {
@@ -228,12 +230,12 @@ private struct AddGamesSheet: View {
                 .filter { $0.game.runsOnVideo && seen.insert($0.id).inserted }
                 .sorted { $0.game.name.localizedStandardCompare($1.game.name) == .orderedAscending }
         }.value
-        // A keybag comes from the chosen folders first, then from the simulated iPods.
+        // A keybag comes from the chosen folders first, then from the games folders and disks of the simulated iPods.
         let disks = store.iPods.filter { store.syncs[$0.id]?.isRunning != true }.map { ($0.name, store.disk($0.id).path) }
         let bags = await Task.detached { () -> [FoundKeybag] in
             var out: [FoundKeybag] = []
             func take(_ from: String, _ d: Data?) { if let d, !d.isEmpty, !out.contains(where: { $0.data == d }) { out.append(FoundKeybag(from: from, data: d)) } }
-            for f in chosenFolders { take(f.lastPathComponent, try? Data(contentsOf: f.appendingPathComponent("IC-Info.sidb"))) }
+            for f in chosenFolders + known { take(f.lastPathComponent, try? Data(contentsOf: f.appendingPathComponent("IC-Info.sidb"))) }
             for (name, path) in disks { take(name, try? FATVolume(DiskImage(path: path)).read(FATVolume.keybag)) }
             return out
         }.value
@@ -255,7 +257,7 @@ private struct AddGamesSheet: View {
             if let o = job.outcome {
                 if let p = problem ?? o.problem { warning(p) }
                 if !o.added.isEmpty { Label(o.added.count == 1 ? "1 game added" : "\(o.added.count) games added", systemImage: "checkmark.circle.fill").symbolRenderingMode(.multicolor).font(.headline) }
-                else if o.cancelled { Text("Stopped. Nothing was added.").font(.headline) }
+                if o.cancelled { Text("Stopped before everything was copied. You can add the rest again.\(job.hadKeybag ? " The keybag was not copied." : "")") }
                 switch o.keybag {
                 case .added?: Label("Keybag copied", systemImage: "key")
                 case .replaced(let backup)?:
@@ -265,7 +267,7 @@ private struct AddGamesSheet: View {
                 if !o.didNotFit.isEmpty { warning("No room for \(o.didNotFit.map(\.name).formatted())") }
                 if o.problem != nil { Text("No part of an unfinished game is in the Games menu. You can add the rest again.").foregroundStyle(.secondary) }
                 if o.added.contains(where: \.licensed) { Text("If a game is listed but doesn\u{2019}t start, the iPod\u{2019}s keybag has no key for it or doesn\u{2019}t fit this iPod.").foregroundStyle(.secondary) }
-                if now != nil { Text("Eject the iPod before you disconnect it. The games are in Extras, Games.").foregroundStyle(.secondary) }
+                if now != nil { Text("Eject the iPod before you disconnect it.\(o.added.isEmpty ? "" : " The games are in Extras, Games.")").foregroundStyle(.secondary) }
             } else {
                 let p = job.progress
                 ProgressView(value: Double(p.doneBytes), total: Double(max(1, p.totalBytes, p.doneBytes))) { Text(job.isStopping ? "Stopping" : "Copying games, \(p.done) of \(p.total)").monospacedDigit() }
