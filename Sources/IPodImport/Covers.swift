@@ -3,6 +3,7 @@ import CryptoKit
 import Foundation
 import IPodLibrary
 import iTunesLibrary
+import MusicKit
 import OSLog
 
 /// Finds album covers for songs that have none in their own file.
@@ -22,16 +23,28 @@ final class Covers {
     }
 
     /// Reads the Mac's Music library, which can take minutes on a busy Mac. Returns false if it cannot be read or the person stops waiting.
-    func openLibrary(cancelled: () -> Bool) async -> Bool {
-        let box = Box()
-        Thread.detachNewThread { let l = Self.load(); box.lock.withLock { box.library = l; box.isReady = true } }
-        guard await Self.wait(cancelled, until: { box.lock.withLock { box.isReady } }) else { return false }
+    func openLibrary(cancelled: () -> Bool, waiting: (Syncer.Progress.Wait?) -> Void) async -> Bool {
+        defer { waiting(nil) }
+        let box = Box(), asked = Date()
+        Task.detached {
+            // The status MusicKit keeps can stay undecided after someone has answered, so the answer itself is waited for.
+            // Asking without a stated reason would end the process, and only the app states one.
+            if Bundle.main.object(forInfoDictionaryKey: "NSAppleMusicUsageDescription") != nil { _ = await MusicAuthorization.request() }
+            box.lock.withLock { box.isAnswered = true }
+            Thread.detachNewThread { let l = Self.load(); box.lock.withLock { box.library = l; box.isReady = true } }
+        }
+        guard await Self.wait(cancelled, until: {
+            let (isAnswered, isReady) = box.lock.withLock { (box.isAnswered, box.isReady) }
+            // Once the Mac knows the answer, it replies at once.
+            waiting(isAnswered || Date().timeIntervalSince(asked) < 1 ? .musicLibrary : .permission)
+            return isReady
+        }) else { return false }
         library = box.library
         return library != nil
     }
     private final class Box: @unchecked Sendable {
         let lock = NSLock()
-        var library: [String: ITLibMediaItem]?, isReady = false
+        var library: [String: ITLibMediaItem]?, isAnswered = false, isReady = false
     }
 
     /// The cover the Music library gives out.
@@ -80,9 +93,10 @@ final class Covers {
 
     enum Answer { case complete, refused, failed, cancelled }
 
+    private static let bundle = "com.apple.Music"
     /// Two iPods can sync at once, but only one at a time may open and close Music.
     private static let turn = DispatchSemaphore(value: 1)
-    private static func wait(_ cancelled: () -> Bool, until ready: () -> Bool) async -> Bool {
+    static func wait(_ cancelled: () -> Bool, until ready: () -> Bool) async -> Bool {
         while !ready() {
             if cancelled() { return false }
             try? await Task.sleep(for: .milliseconds(100))
@@ -92,10 +106,11 @@ final class Covers {
 
     /// Asks the Music app, which holds covers that its library does not give out. It opens in the background and closes again if it was not open.
     /// `done` gets the songs that Music has answered for.
-    static func askMusic(_ ids: [String], cancelled: () -> Bool, found: (String, Data) -> Void, done: ([String]) -> Void) async -> Answer {
+    static func askMusic(_ ids: [String], cancelled: () -> Bool, waiting: (Syncer.Progress.Wait?) -> Void, found: (String, Data) -> Void, done: ([String]) -> Void) async -> Answer {
+        waiting(.musicApp)
+        defer { waiting(nil) }
         guard await wait(cancelled, until: { turn.wait(timeout: .now()) == .success }) else { return .cancelled }
         defer { turn.signal() }
-        let bundle = "com.apple.Music"
         guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle) else { return .failed }
         var opened: NSRunningApplication?
         if NSRunningApplication.runningApplications(withBundleIdentifier: bundle).isEmpty {
@@ -106,7 +121,8 @@ final class Covers {
                 return .failed
             }
         }
-        let answer = await ask(ids, cancelled, found, done)
+        let answer = await ask(ids, cancelled, waiting, found, done)
+        waiting(nil)
         if let opened { await close(opened) }
         return answer
     }
@@ -122,10 +138,31 @@ final class Covers {
         }
     }
 
-    private static func ask(_ ids: [String], _ cancelled: () -> Bool, _ found: (String, Data) -> Void, _ done: ([String]) -> Void) async -> Answer {
+    private final class Question: @unchecked Sendable {
+        let lock = NSLock()
+        var isOpen = false, isAnswered = false
+    }
+
+    private static func ask(_ ids: [String], _ cancelled: () -> Bool, _ waiting: (Syncer.Progress.Wait?) -> Void, _ found: (String, Data) -> Void, _ done: ([String]) -> Void) async -> Answer {
         let place = FileManager.default.temporaryDirectory.appendingPathComponent("iPodSim-covers-" + UUID().uuidString)
         guard (try? FileManager.default.createDirectory(at: place, withIntermediateDirectories: false)) != nil else { return .failed }
         defer { try? FileManager.default.removeItem(at: place) }
+        // Checking can hang while the Mac's question is open, so it has its own thread and does not hold up Stop.
+        let question = Question()
+        Thread.detachNewThread {
+            let music = NSAppleEventDescriptor(bundleIdentifier: bundle)
+            func check(asks: Bool) -> OSStatus { withExtendedLifetime(music) { AEDeterminePermissionToAutomateTarget(music.aeDesc, typeWildCard, typeWildCard, asks) } }
+            if check(asks: false) == OSStatus(errAEEventWouldRequireUserConsent) {
+                question.lock.withLock { question.isOpen = true }
+                _ = check(asks: true)
+            }
+            question.lock.withLock { question.isOpen = false; question.isAnswered = true }
+        }
+        guard await wait(cancelled, until: {
+            let (isOpen, isAnswered) = question.lock.withLock { (question.isOpen, question.isAnswered) }
+            waiting(isOpen ? .permission : .musicApp)
+            return isAnswered
+        }) else { return .cancelled }
         for from in stride(from: 0, to: ids.count, by: 25) {
             let part = Array(ids[from..<min(from + 25, ids.count)]), p = Process(), complaint = Pipe()
             p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
@@ -143,6 +180,7 @@ final class Covers {
                 if let d = try? Data(contentsOf: f), !d.isEmpty { found(id, d) }
                 try? FileManager.default.removeItem(at: f)
             }
+            waiting(nil)
             done(part)
         }
         return .complete

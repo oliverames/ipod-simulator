@@ -1,10 +1,9 @@
 # Plan
 
-Open work is in the [issues](https://github.com/oliverames/ipod-simulator/issues). The next three steps:
+Open work is in the [issues](https://github.com/oliverames/ipod-simulator/issues). The next two steps:
 
 1. Work through the [testing list](https://github.com/oliverames/ipod-simulator/issues/2), starting with movies and photos on the 5G.
-2. Clear up the wording and the wait of the first cover search ([#8](https://github.com/oliverames/ipod-simulator/issues/8)).
-3. iTunes Store games: record a full test of the preserved games with a keybag, on both models ([#2](https://github.com/oliverames/ipod-simulator/issues/2)).
+2. iTunes Store games: record a full test of the preserved games with a keybag, on both models ([#2](https://github.com/oliverames/ipod-simulator/issues/2)).
 
 Later: an iPhone app. The core has no Mac dependencies, but speed, distribution and touch control are untested.
 

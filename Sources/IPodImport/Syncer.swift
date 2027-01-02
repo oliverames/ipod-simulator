@@ -10,7 +10,9 @@ import IPodLibrary
 public final class Syncer {
     public struct Progress: Equatable, Sendable {
         public enum Phase: Sendable { case looking, music, covers, movies, photos, games, finishing }
-        public var phase = Phase.looking, done = 0, total = 0, current = "", freeBytes = 0
+        /// What holds the work up: an answer to the Mac's question, or something that is slow to open.
+        public enum Wait: Sendable { case permission, musicLibrary, musicApp }
+        public var phase = Phase.looking, done = 0, total = 0, current = "", freeBytes = 0, wait: Wait?
         public init(phase: Phase = .looking, done: Int = 0, total: Int = 0, current: String = "", freeBytes: Int = 0) {
             self.phase = phase; self.done = done; self.total = total; self.current = current; self.freeBytes = freeBytes
         }
@@ -53,18 +55,43 @@ public final class Syncer {
     private struct Found: Sendable { let url: URL, source: String }
 
     /// A file counts as the same one while its place, size and date stay the same.
-    private static func look(_ folder: URL, _ kind: Kind) throws -> [Found] {
-        // A missing folder must not read as an empty one, which would clear the iPod.
-        guard (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) != nil else { throw Failure.unreadable(folder.lastPathComponent) }
+    private static func look(_ folder: URL, _ kind: Kind, each: () -> Void) -> [Found] {
         let keys: Set<URLResourceKey> = [.fileSizeKey, .contentModificationDateKey]
         let walk = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles, .skipsPackageDescendants])
         var out: [Found] = []
         let wanted = extensions(kind)
         while let f = walk?.nextObject() as? URL {
+            each()
             guard wanted.contains(f.pathExtension.lowercased()), let v = try? f.resourceValues(forKeys: keys) else { continue }
             out.append(Found(url: f, source: "\(f.path)|\(v.fileSize ?? 0)|\(Int(v.contentModificationDate?.timeIntervalSince1970 ?? 0))"))
         }
         return out.sorted { $0.url.path.localizedStandardCompare($1.url.path) == .orderedAscending }
+    }
+
+    private final class Look: @unchecked Sendable {
+        let lock = NSLock()
+        var seen = 0, result: Result<[Found], Error>?
+    }
+
+    /// Opens a folder, and looks through it for files of a kind. The Mac holds this up until someone answers its question,
+    /// so it has its own thread and Stop still works. Returns nil if the person stopped waiting.
+    /// `waiting` hears ten times a second whether anything new was seen.
+    private static func open(_ folder: URL, _ kind: Kind, cancelled: () -> Bool, waiting: (Bool) -> Void) async throws -> [Found]? {
+        let l = Look()
+        Thread.detachNewThread {
+            // A missing folder must not read as an empty one, which would clear the iPod.
+            let isReadable = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) != nil
+            let found = isReadable && kind != .games ? look(folder, kind) { l.lock.withLock { l.seen += 1 } } : []
+            l.lock.withLock { l.result = isReadable ? .success(found) : .failure(Failure.unreadable(folder.lastPathComponent)) }
+        }
+        var before = 0
+        guard await Covers.wait(cancelled, until: {
+            let (seen, isReady) = l.lock.withLock { (l.seen, l.result != nil) }
+            waiting(!isReady && seen == before)
+            before = seen
+            return isReady
+        }) else { return nil }
+        return try l.lock.withLock { l.result }?.get()
     }
 
     /// How many files of a kind a folder holds, and their size. Photos count with the size they get on the iPod.
@@ -84,15 +111,37 @@ public final class Syncer {
                     report: @escaping @Sendable (Progress) -> Void) async throws -> Outcome {
         var result = Outcome(), p = Progress(freeBytes: storage.volume.freeBytes)
         report(p)
-        let found = try music?.flatMap { try Self.look($0, .music) }.prefix(limit ?? .max)
-        let foundMovies = try movies?.flatMap { try Self.look($0, .movies) }, foundPhotos = try photos?.flatMap { try Self.look($0, .photos) }
-        for g in games ?? [] where (try? FileManager.default.contentsOfDirectory(atPath: g.path)) == nil { throw Failure.unreadable(g.lastPathComponent) }
+        func count() {
+            result.songs = storage.tracks.count { !$0.media.isVideo }
+            result.movies = storage.tracks.count { $0.media.isVideo }
+            result.photos = storage.photoAlbums.reduce(0) { $0 + $1.photos.count }
+            result.freeBytes = storage.volume.freeBytes
+            result.totalBytes = storage.volume.totalBytes
+        }
+        func wait(_ isWaiting: Bool) {
+            let w: Progress.Wait? = isWaiting ? .permission : nil
+            if p.wait != w { p.wait = w; report(p) }
+        }
+        var all: [Kind: [Found]] = [:]
+        let places: [(Kind, [URL]?)] = [(.music, music), (.movies, movies), (.photos, photos), (.games, games)]
+        for (kind, folders) in places {
+            for f in folders ?? [] {
+                guard let found = try await Self.open(f, kind, cancelled: cancelled, waiting: wait) else {
+                    result.cancelled = true
+                    result.skipped = known
+                    count()
+                    return result
+                }
+                all[kind, default: []] += found
+            }
+        }
         let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("iPodSim-sync-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: scratch) }
 
         let rejected = Dictionary(known.filter { !$0.source.isEmpty }.map { ($0.source, $0) }, uniquingKeysWith: { a, _ in a })
-        if let music, let found {
+        if let music {
+            let found = (all[.music] ?? []).prefix(limit ?? .max)
             let gone = storage.outdated(.song, keeping: Set(found.map(\.source)))
             try storage.remove(gone)
             result.removed = gone.count
@@ -145,11 +194,13 @@ public final class Syncer {
             if found.isEmpty, let first = music.first { result.skipped.append(Skipped(path: first.path, reason: "No music in this folder", kind: .music)) }
         }
 
-        if let movies, let found = foundMovies, !result.cancelled {
+        if let movies, !result.cancelled {
+            let found = all[.movies] ?? []
             try await copyMovies(found, rejected, scratch, &p, &result, cancelled, report)
             if found.isEmpty, let first = movies.first { result.skipped.append(Skipped(path: first.path, reason: "No movies in this folder", kind: .movies)) }
         }
-        if let photos, let found = foundPhotos, !result.cancelled {
+        if let photos, !result.cancelled {
+            let found = all[.photos] ?? []
             try await copyPhotos(found, rejected, scratch, &p, &result, cancelled, report)
             if found.isEmpty, let first = photos.first { result.skipped.append(Skipped(path: first.path, reason: "No photos in this folder", kind: .photos)) }
         }
@@ -176,11 +227,7 @@ public final class Syncer {
         p.phase = .finishing
         report(p)
         if result.changed { try storage.save() }
-        result.songs = storage.tracks.count { !$0.media.isVideo }
-        result.movies = storage.tracks.count { $0.media.isVideo }
-        result.photos = storage.photoAlbums.reduce(0) { $0 + $1.photos.count }
-        result.freeBytes = storage.volume.freeBytes
-        result.totalBytes = storage.volume.totalBytes
+        count()
         return result
     }
 
@@ -313,7 +360,8 @@ public final class Syncer {
         report(p)
         let covers = Covers()
         var searchesMusic = bare.contains { !storage.askedForCover.contains($0.source) }
-        if searchesMusic { searchesMusic = await covers.openLibrary(cancelled: cancelled) }
+        func wait(_ w: Progress.Wait?) { if p.wait != w { p.wait = w; report(p) } }
+        if searchesMusic { searchesMusic = await covers.openLibrary(cancelled: cancelled, waiting: wait) }
         var ask: [String: Track] = [:]
         for t in bare {
             if cancelled() { result.cancelled = true; return }
@@ -332,7 +380,7 @@ public final class Syncer {
         covers.summarize()
         result.changed = true
         var given = 0, open = Set(ask.values.map(\.source))
-        let answer = ask.isEmpty ? .complete : await Covers.askMusic(ask.keys.sorted(), cancelled: cancelled, found: { id, picture in
+        let answer = ask.isEmpty ? .complete : await Covers.askMusic(ask.keys.sorted(), cancelled: cancelled, waiting: wait, found: { id, picture in
             if let t = ask[id], set(picture, of: t) { given += 1 }
         }, done: { ids in
             for id in ids { if let t = ask[id] { open.remove(t.source) } }
