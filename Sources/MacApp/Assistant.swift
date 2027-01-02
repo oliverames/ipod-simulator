@@ -89,7 +89,7 @@ struct Assistant: View {
                     try? FileManager.default.removeItem(at: staging)
                     viewModel.stagingRoot = nil
                 }
-                store.edit(id) { $0.games = [] }
+                store.edit(id) { if !$0.games.isEmpty { $0.games = []; $0.keepsGames = true } }
             }
             dismiss()
             created(id)
@@ -151,6 +151,8 @@ struct Assistant: View {
     private var media: some View {
         Form {
             FolderSection(title: "Music", hint: "Songs are copied, and converted only when the iPod can\u{2019}t play the original.", kind: .music, folders: $record.music, capacity: record.capacity)
+            FolderSection(title: "Movies", hint: FolderSection.movieHint, kind: .movies, folders: $record.movies, capacity: record.capacity)
+            FolderSection(title: "Photos", hint: FolderSection.photoHint, kind: .photos, folders: $record.photos, capacity: record.capacity)
         }.formStyle(.grouped)
     }
 
@@ -178,8 +180,9 @@ struct Assistant: View {
 
 /// Lists chosen folders with what is in them, and adds or removes them.
 struct FolderSection: View {
-    enum Kind { case music, games }
-    let title: String, hint: String, kind: Kind
+    static let movieHint = "Movies are copied, and converted only when the iPod can\u{2019}t play the original. Converting a long movie takes a while."
+    static let photoHint = "Each folder with photos in it becomes an album. Your own files are only read."
+    let title: String, hint: String, kind: Syncer.Kind
     @Binding var folders: [FolderReference]
     let capacity: Int
     @State private var picking = false
@@ -212,12 +215,13 @@ struct FolderSection: View {
         for u in urls where u.hasDirectoryPath { if let f = FolderReference(u), !folders.contains(where: { $0.url == f.url }) { folders.append(f) } }
     }
 
-    nonisolated static func survey(_ u: URL, _ k: Kind, _ capacity: Int) async -> String {
+    nonisolated static func survey(_ u: URL, _ k: Syncer.Kind, _ capacity: Int) async -> String {
         await Task.detached(priority: .utility) { () -> String in
             if k == .games { let n = Game.find(in: u).count; return n == 0 ? "No click wheel games found" : n == 1 ? "1 game" : "\(n) games" }
-            let (n, bytes) = Syncer.count(u)
-            if n == 0 { return "No music found" }
-            let text = "\(n.formatted()) audio files, \(bytes.formatted(.byteCount(style: .file)))"
+            let (n, bytes) = Syncer.count(u, k)
+            if n == 0 { return "No \(k.rawValue) found" }
+            let what = switch k { case .movies: n == 1 ? "movie" : "movies"; case .photos: n == 1 ? "photo" : "photos"; default: n == 1 ? "audio file" : "audio files" }
+            let text = "\(n.formatted()) \(what), \(bytes.formatted(.byteCount(style: .file)))"
             return bytes > capacity * 1_000_000_000 ? text + ". More than fits, so the rest will be left out" : text
         }.value
     }

@@ -12,6 +12,10 @@ public enum Thumbnails {
     /// Photos: full screen, lists, and television.
     public static let photos = [Format(id: 1036, width: 50, height: 41, interlaced: false), Format(id: 1015, width: 130, height: 88, interlaced: false),
                                 Format(id: 1024, width: 320, height: 240, interlaced: false), Format(id: 1019, width: 720, height: 480, interlaced: true)]
+    /// What one photo takes up on the iPod, in all its sizes.
+    public static var bytesPerPhoto: Int { photos.reduce(0) { $0 + $1.bytes } }
+    /// The pictures of one size share a file, and a file on the iPod's disk stays under 4 GB.
+    public static var mostPhotos: Int { 0xFFFF_FFFF / photos.map(\.bytes).max()! }
     static var bytesPerPicture: Int { covers.reduce(0) { $0 + $1.bytes } }
 
     struct Image { let id: Int, key: UInt64, position: Int, date: Date }

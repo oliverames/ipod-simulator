@@ -25,6 +25,7 @@ struct IPodRecord: Codable, Identifiable, Equatable {
     struct Sync: Codable, Equatable {
         var date = Date(), songs = 0, added = 0, removed = 0, converted = 0
         var games: [Game] = [], skipped: [Syncer.Skipped] = [], problem: String?
+        var movies: Int?, photos: Int? // absent before the app could copy them
     }
     var id = UUID(), name: String, model: Model, capacity: Int, identity = Machine.Identity.random()
     init(name: String, model: Model, capacity: Int) {
@@ -34,6 +35,13 @@ struct IPodRecord: Codable, Identifiable, Equatable {
     }
     var created = Date(), lastUsed: Date?
     var music: [FolderReference] = [], games: [FolderReference] = []
+    private var movieFolders: [FolderReference]?, photoFolders: [FolderReference]? // absent on iPods saved before the app could copy them
+    var movies: [FolderReference] { get { movieFolders ?? [] } set { movieFolders = newValue } }
+    var photos: [FolderReference] { get { photoFolders ?? [] } set { photoFolders = newValue } }
+    /// Everything that a sync reads.
+    var folders: [FolderReference] { music + movies + photos + games }
+    /// Set when the games came from setup, which keeps no folder for them. Syncs then leave them alone.
+    var keepsGames: Bool?
     var syncsByItself = false, sync: Sync?
     var usedBytes = 0, totalBytes = 0
     var scale = 2, volume = 1.0, sound = true
@@ -107,7 +115,7 @@ final class Store {
         change(&iPods[i])
         guard iPods[i] != old else { return }
         sessions[id]?.apply(iPods[i])
-        if old.music != iPods[i].music || old.games != iPods[i].games || old.syncsByItself != iPods[i].syncsByItself { watch() }
+        if old.folders != iPods[i].folders || old.syncsByItself != iPods[i].syncsByItself { watch() }
         pendingWrites[id]?.cancel()
         let w = DispatchWorkItem { [weak self] in self?.write(id) }
         pendingWrites[id] = w
@@ -193,7 +201,7 @@ final class Store {
             if FileManager.default.fileExists(atPath: disk(id).path) { try FileManager.default.trashItem(at: disk(id), resultingItemURL: nil) }
             try DiskImage.create(path: disk(id).path, firmware: firmware.data, bytes: r.capacity * 1_000_000_000, blockSize: r.model.sectorSize)
             try? FileManager.default.removeItem(at: picture(id))
-            edit(id) { $0.sync = nil }
+            edit(id) { $0.sync = nil; $0.keepsGames = nil }
             keybags[id] = nil
             measure(id)
             if again { sessions[id]?.start() }
@@ -237,18 +245,20 @@ final class Store {
     // MARK: Syncing
 
     func sync(_ id: UUID) {
-        guard let r = self[id], syncs[id]?.isRunning != true, !(r.music.isEmpty && r.games.isEmpty) else { return }
+        guard let r = self[id], syncs[id]?.isRunning != true, !r.folders.isEmpty else { return }
         waiting.remove(id)
         let s = sessions[id], again = s?.isOn == true
         let job = SyncJob()
         syncs[id] = job
         let begin = { [self] in
-            job.start(disk: disk(id), record: r, before: { try? FileManager.default.removeItem(at: self.state(id)) }) { result in
+            job.start(disk: disk(id), state: state(id), record: r) { result in
                 switch result {
                 case .success(let o):
                     self.edit(id) {
                         $0.sync = .init(songs: o.songs, added: o.added, removed: o.removed, converted: o.converted,
-                                        games: r.games.isEmpty ? [] : o.games, skipped: o.skipped, problem: o.cancelled ? "The last sync was stopped before it finished." : nil)
+                                        games: !r.games.isEmpty ? o.games : r.keepsGames == true ? r.sync?.games ?? [] : [], skipped: o.skipped,
+                                        problem: o.cancelled ? "The last sync was stopped before it finished." : nil,
+                                        movies: o.movies, photos: r.photos.isEmpty ? 0 : o.photos)
                         $0.totalBytes = o.totalBytes; $0.usedBytes = o.totalBytes - o.freeBytes
                     }
                 case .failure(let e):
@@ -263,10 +273,10 @@ final class Store {
 
     private func watch() {
         let wanted = iPods.filter(\.syncsByItself)
-        watcher = wanted.isEmpty ? nil : FolderWatcher(wanted.flatMap { ($0.music + $0.games).map(\.url.path) }) { [weak self] changed in
+        watcher = wanted.isEmpty ? nil : FolderWatcher(wanted.flatMap { $0.folders.map(\.url.path) }) { [weak self] changed in
             guard let self else { return }
             for r in self.iPods where r.syncsByItself {
-                guard (r.music + r.games).contains(where: { f in changed.contains { $0.hasPrefix(f.url.path) } }) else { continue }
+                guard r.folders.contains(where: { f in changed.contains { $0.hasPrefix(f.url.path) } }) else { continue }
                 // Never interrupt someone using the iPod.
                 if self.isBusy(r.id) { self.waiting.insert(r.id) } else { self.sync(r.id) }
             }
@@ -302,7 +312,8 @@ final class Store {
             try await withCheckedThrowingContinuation { c in s.suspend { c.resume() } }
         }
         defer { if again { s?.start() } }
-        let disk = try DiskImage(path: disk(id).path)
+        let disk = try DiskImage(path: disk(id).path), state = state(id)
+        disk.beforeFirstWrite = { try? FileManager.default.removeItem(at: state) }
         let volume = try FATVolume(disk)
         try volume.write(FATVolume.keybag, d)
         volume.flush()
@@ -336,6 +347,8 @@ final class SyncJob {
             case nil: return "Finding album covers"
             }
         case .music: return progress.total == 0 ? "Checking music" : "Copying music, \(progress.done) of \(progress.total)"
+        case .movies: return progress.total == 0 ? "Checking movies" : "Copying movies, \(progress.done) of \(progress.total)"
+        case .photos: return "Copying photos, \(progress.done) of \(progress.total)"
         case .games: return "Copying games, \(progress.done) of \(progress.total)"
         case .finishing: return "Updating the library"
         }
@@ -363,22 +376,25 @@ final class SyncJob {
     func cancel() { stop.set(); progress.current = "" }
     func whenDone(_ f: @escaping () -> Void) { if isRunning { after.append(f) } else { f() } }
 
-    fileprivate func start(disk: URL, record r: IPodRecord, before: @escaping () -> Void, done: @escaping (Result<Syncer.Outcome, Error>) -> Void) {
-        let music = r.music.map(\.url), games = r.games.map(\.url), known = r.sync?.skipped ?? [], stop = stop
-        let hadMusic = !r.music.isEmpty || (r.sync?.songs ?? 0) > 0, hadGames = !r.games.isEmpty || !(r.sync?.games ?? []).isEmpty
+    fileprivate func start(disk: URL, state: URL, record r: IPodRecord, done: @escaping (Result<Syncer.Outcome, Error>) -> Void) {
+        let music = r.music.map(\.url), movies = r.movies.map(\.url), photos = r.photos.map(\.url), games = r.games.map(\.url), known = r.sync?.skipped ?? [], stop = stop
+        let hadMusic = !r.music.isEmpty || (r.sync?.songs ?? 0) > 0, hadGames = !r.games.isEmpty || r.keepsGames != true && !(r.sync?.games ?? []).isEmpty
+        let hadMovies = !r.movies.isEmpty || (r.sync?.movies ?? 0) > 0, hadPhotos = !r.photos.isEmpty || (r.sync?.photos ?? 0) > 0
         let box = Latest { [weak self] p in self?.progress = p }
         Task.detached(priority: .userInitiated) {
             let result: Result<Syncer.Outcome, Error>
             do {
-                let storage = try IPodStorage(DiskImage(path: disk.path))
+                let image = try DiskImage(path: disk.path)
+                // A saved state remembers the old disk, so it goes as soon as the disk changes.
+                image.beforeFirstWrite = { try? FileManager.default.removeItem(at: state) }
+                let storage = try IPodStorage(image)
                 storage.name = r.name
-                let o = try await Syncer(storage).run(music: hadMusic ? music : nil, games: hadGames ? games : nil, skipped: known,
+                let o = try await Syncer(storage).run(music: hadMusic ? music : nil, movies: hadMovies ? movies : nil, photos: hadPhotos ? photos : nil,
+                                                      games: hadGames ? games : nil, skipped: known,
                                                       cancelled: { stop.isSet }, report: { box.send($0) })
                 result = .success(o)
             } catch { result = .failure(error) }
             await MainActor.run {
-                // A saved state remembers the old disk. It has to go once the disk has changed.
-                if case .success(let o) = result, !o.changed {} else { before() }
                 self.isRunning = false
                 done(result)
                 self.after.forEach { $0() }; self.after = []
