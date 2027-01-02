@@ -11,6 +11,16 @@ public struct Game: Identifiable, Equatable, Codable, Sendable {
     public var runsOnVideo = false
     public var folder: URL?
 
+    /// What can be said about a game from the iPod's disk. Whether a keybag matches
+    /// the iPod and its games only shows when a game starts, so no case promises that.
+    public enum Access: Equatable, Sendable { case ready, needsKeybag, keybagInstalled, unknown }
+
+    /// `keybag` tells whether the iPod has one, or nil when its disk could not be read.
+    public func access(keybag: Bool?) -> Access {
+        guard licensed else { return .ready }
+        return switch keybag { case true?: .keybagInstalled; case false?: .needsKeybag; case nil: .unknown }
+    }
+
     private struct Manifest: Decodable {
         struct Platform: Decodable { let PlatformID: Int?, ExecutablePath: String? }
         let GUID: String?, Name: String?, Version: String?, Platforms: [Platform]?

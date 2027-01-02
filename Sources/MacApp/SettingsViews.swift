@@ -162,18 +162,18 @@ private struct GamesTab: View {
     @State private var pickingKeybag = false
 
     var body: some View {
-        let games = r.sync?.games ?? []
+        let games = r.sync?.games ?? [], keybag = store.keybags[r.id]
         Form {
             FolderSection(title: "Folders", hint: "Choose a folder that holds click wheel games in the form iTunes stored them on an iPod.", kind: .games, folders: $r.games, capacity: r.capacity)
             SyncSection(r: $r)
             if !games.isEmpty {
                 Section {
                     if games.contains(where: \.licensed) {
-                        Label("Games from the iTunes Store are locked to an account, and the iPod\u{2019}s software only opens them after iTunes has authorized that iPod. Until then they are listed in the Games menu but won\u{2019}t start.", systemImage: "info.circle")
+                        Label(explanation(keybag), systemImage: "info.circle")
                             .font(.callout).foregroundStyle(.secondary)
                     }
                     ForEach(games) { g in
-                        LabeledContent { if g.licensed { Label("Needs iTunes authorization", systemImage: "lock").font(.callout) } else { Text("Ready").font(.callout) } } label: {
+                        LabeledContent { status(g.access(keybag: keybag)).font(.callout) } label: {
                             Text(g.name)
                             Text("Version \(g.version), \(g.bytes.formatted(.byteCount(style: .file)))")
                         }
@@ -201,6 +201,28 @@ private struct GamesTab: View {
             }
             Skipped(items: r.sync?.skipped.filter { s in r.games.contains { s.path.hasPrefix($0.url.path) } } ?? [])
         }
+        .task(id: Check(iPod: r.id, syncing: store.syncs[r.id]?.isRunning == true)) { await store.checkKeybag(r.id) }
+    }
+
+    /// The disk is looked at again for another iPod and after each sync.
+    private struct Check: Equatable { let iPod: UUID, syncing: Bool }
+
+    @ViewBuilder private func status(_ a: Game.Access) -> some View {
+        switch a {
+        case .ready: Text("Ready")
+        case .needsKeybag: Label("Needs a keybag", systemImage: "lock")
+        case .keybagInstalled: Label("Keybag installed", systemImage: "key")
+        case .unknown: Label("Locked to an account", systemImage: "lock")
+        }
+    }
+    private func explanation(_ keybag: Bool?) -> String {
+        let why = "Games from the iTunes Store are locked to an account, and the iPod\u{2019}s software only opens them with a matching keybag file, IC-Info.sidb. "
+        let state = switch keybag {
+        case true?: "This iPod has a keybag. The app can\u{2019}t tell whether it matches these games. If it doesn\u{2019}t, they are listed in the Games menu but won\u{2019}t start."
+        case false?: "This iPod doesn\u{2019}t have one, so they are listed in the Games menu but won\u{2019}t start."
+        case nil: "Without one they are listed in the Games menu but won\u{2019}t start."
+        }
+        return why + state
     }
 }
 

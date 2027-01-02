@@ -77,7 +77,7 @@ struct Assistant: View {
         do {
             let id = try store.create(record)
             if let icInfo = viewModel.keybagURL {
-                do { try await store.installPreservedKeybag(id, archiveDir: icInfo) }
+                do { try await store.installPreservedKeybag(id, archiveDir: icInfo.deletingLastPathComponent()) }
                 catch { store.problem = "The keybag was not installed: \(error.localizedDescription). Add it in Settings → Games." }
             }
             store.sync(id)
