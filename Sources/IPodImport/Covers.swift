@@ -96,7 +96,7 @@ final class Covers {
     private static let bundle = "com.apple.Music"
     /// Two iPods can sync at once, but only one at a time may open and close Music.
     private static let turn = DispatchSemaphore(value: 1)
-    private static func wait(_ cancelled: () -> Bool, until ready: () -> Bool) async -> Bool {
+    static func wait(_ cancelled: () -> Bool, until ready: () -> Bool) async -> Bool {
         while !ready() {
             if cancelled() { return false }
             try? await Task.sleep(for: .milliseconds(100))

@@ -44,15 +44,42 @@ public final class Syncer {
     private struct Found: Sendable { let url: URL, source: String }
 
     /// A file counts as the same one while its place, size and date stay the same.
-    private static func look(_ folder: URL) -> [Found] {
+    private static func look(_ folder: URL, each: () -> Void) -> [Found] {
         let keys: Set<URLResourceKey> = [.fileSizeKey, .contentModificationDateKey]
         let walk = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles, .skipsPackageDescendants])
         var out: [Found] = []
         while let f = walk?.nextObject() as? URL {
+            each()
             guard playable.union(other).contains(f.pathExtension.lowercased()), let v = try? f.resourceValues(forKeys: keys) else { continue }
             out.append(Found(url: f, source: "\(f.path)|\(v.fileSize ?? 0)|\(Int(v.contentModificationDate?.timeIntervalSince1970 ?? 0))"))
         }
         return out.sorted { $0.url.path.localizedStandardCompare($1.url.path) == .orderedAscending }
+    }
+
+    private final class Look: @unchecked Sendable {
+        let lock = NSLock()
+        var seen = 0, result: Result<[Found], Error>?
+    }
+
+    /// Opens a folder, and goes through its music if asked to. The Mac holds this up until someone answers its question,
+    /// so it has its own thread and Stop still works. Returns nil if the person stopped waiting.
+    /// `waiting` hears ten times a second whether anything new was seen.
+    private static func open(_ folder: URL, forMusic: Bool, cancelled: () -> Bool, waiting: (Bool) -> Void) async throws -> [Found]? {
+        let l = Look()
+        Thread.detachNewThread {
+            // A missing folder must not read as an empty one, which would clear the iPod.
+            let isReadable = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) != nil
+            let found = isReadable && forMusic ? look(folder) { l.lock.withLock { l.seen += 1 } } : []
+            l.lock.withLock { l.result = isReadable ? .success(found) : .failure(Failure.unreadable(folder.lastPathComponent)) }
+        }
+        var before = 0
+        guard await Covers.wait(cancelled, until: {
+            let (seen, isReady) = l.lock.withLock { (l.seen, l.result != nil) }
+            waiting(!isReady && seen == before)
+            before = seen
+            return isReady
+        }) else { return nil }
+        return try l.lock.withLock { l.result }?.get()
     }
 
     /// How many audio files a folder holds, and their size.
@@ -71,21 +98,32 @@ public final class Syncer {
                     report: @escaping @Sendable (Progress) -> Void) async throws -> Outcome {
         var result = Outcome(), p = Progress(freeBytes: storage.volume.freeBytes)
         report(p)
-        /// A missing folder must not read as an empty one, which would clear the iPod. The Mac holds this first look until someone answers its question.
-        func open(_ folder: URL) throws {
-            p.wait = .permission
-            report(p)
-            guard (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) != nil else { throw Failure.unreadable(folder.lastPathComponent) }
-            p.wait = nil
-            report(p)
+        func stopped() -> Outcome {
+            result.cancelled = true
+            result.skipped = known
+            result.songs = storage.tracks.count
+            result.freeBytes = storage.volume.freeBytes
+            result.totalBytes = storage.volume.totalBytes
+            return result
         }
-        let found = try music?.flatMap { f in try open(f); return Self.look(f) }.prefix(limit ?? .max)
-        for g in games ?? [] { try open(g) }
+        func wait(_ isWaiting: Bool) {
+            let w: Progress.Wait? = isWaiting ? .permission : nil
+            if p.wait != w { p.wait = w; report(p) }
+        }
+        var found: [Found] = []
+        for f in music ?? [] {
+            guard let some = try await Self.open(f, forMusic: true, cancelled: cancelled, waiting: wait) else { return stopped() }
+            found += some
+        }
+        if let limit { found = Array(found.prefix(limit)) }
+        for g in games ?? [] {
+            guard try await Self.open(g, forMusic: false, cancelled: cancelled, waiting: wait) != nil else { return stopped() }
+        }
         let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("iPodSim-sync-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: scratch) }
 
-        if let music, let found {
+        if let music {
             let wanted = Set(found.map(\.source))
             let gone = Set(storage.tracks.filter { !wanted.contains($0.source) }.map(\.id))
             try storage.remove(gone)
