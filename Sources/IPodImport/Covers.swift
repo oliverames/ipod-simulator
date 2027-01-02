@@ -22,29 +22,53 @@ final class Covers {
         return image
     }
 
-    /// Reads the Mac's Music library, which can take minutes on a busy Mac. Returns false if it cannot be read or the person stops waiting.
+    /// Reads the Mac's Music library, which can take minutes on a busy Mac. Returns false if it cannot be read, does not answer, or the person stops waiting.
     func openLibrary(cancelled: () -> Bool, waiting: (Syncer.Progress.Wait?) -> Void) async -> Bool {
         defer { waiting(nil) }
-        let box = Box(), asked = Date()
+        let box = Box()
         Task.detached {
             // The status MusicKit keeps can stay undecided after someone has answered, so the answer itself is waited for.
             // Asking without a stated reason would end the process, and only the app states one.
             if Bundle.main.object(forInfoDictionaryKey: "NSAppleMusicUsageDescription") != nil { _ = await MusicAuthorization.request() }
             box.lock.withLock { box.isAnswered = true }
-            Thread.detachNewThread { let l = Self.load(); box.lock.withLock { box.library = l; box.isReady = true } }
+            box.load()
         }
+        var answered: Date?, triesAgain = true
         guard await Self.wait(cancelled, until: {
             let (isAnswered, isReady) = box.lock.withLock { (box.isAnswered, box.isReady) }
-            // Once the Mac knows the answer, it replies at once.
-            waiting(isAnswered || Date().timeIntervalSince(asked) < 1 ? .musicLibrary : .permission)
-            return isReady
+            // The Mac can take seconds to pass on an answer it already has, so its question is looked for on the screen.
+            waiting(!isAnswered && Self.macAsks ? .permission : .musicLibrary)
+            guard isAnswered, !isReady else { return isReady }
+            let waited = Date().timeIntervalSince(answered ?? Date())
+            if answered == nil { answered = Date() }
+            if waited > Self.patience / 2, triesAgain {
+                triesAgain = false
+                Self.log.error("The Music library does not answer, so it is asked again")
+                box.load()
+            }
+            return waited > Self.patience
         }) else { return false }
-        library = box.library
+        library = box.lock.withLock { box.library }
+        if library == nil { Self.log.error("The covers in the Music library are left for the next sync") }
         return library != nil
     }
     private final class Box: @unchecked Sendable {
         let lock = NSLock()
         var library: [String: ITLibMediaItem]?, isAnswered = false, isReady = false
+        /// The first answer counts.
+        func load() {
+            Thread.detachNewThread {
+                let l = Covers.load()
+                self.lock.withLock { if !self.isReady { self.library = l; self.isReady = true } }
+            }
+        }
+    }
+    /// Reading the library took four minutes on a busy Mac. Once it never answered.
+    private static let patience: TimeInterval = 600
+    /// Whether a permission question is on the screen. This process shows them for every app.
+    private static var macAsks: Bool {
+        let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
+        return windows.contains { $0[kCGWindowOwnerName as String] as? String == "UserNotificationCenter" }
     }
 
     /// The cover the Music library gives out.
@@ -109,8 +133,13 @@ final class Covers {
     static func askMusic(_ ids: [String], cancelled: () -> Bool, waiting: (Syncer.Progress.Wait?) -> Void, found: (String, Data) -> Void, done: ([String]) -> Void) async -> Answer {
         waiting(.musicApp)
         defer { waiting(nil) }
-        guard await wait(cancelled, until: { turn.wait(timeout: .now()) == .success }) else { return .cancelled }
-        defer { turn.signal() }
+        guard await wait(cancelled, until: {
+            // A search that was stopped can have left its question open.
+            waiting(latest.withLock { $0 }?.isUp == true ? .permission : .musicApp)
+            return turn.wait(timeout: .now()) == .success
+        }) else { return .cancelled }
+        var keepsTurn = false
+        defer { if !keepsTurn { turn.signal() } }
         guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle) else { return .failed }
         var opened: NSRunningApplication?
         if NSRunningApplication.runningApplications(withBundleIdentifier: bundle).isEmpty {
@@ -121,9 +150,22 @@ final class Covers {
                 return .failed
             }
         }
-        let answer = await ask(ids, cancelled, waiting, found, done)
+        let question = Question()
+        latest.withLock { $0 = question }
+        let answer = await ask(ids, question, cancelled, waiting, found, done)
         waiting(nil)
-        if let opened { await close(opened) }
+        if let opened {
+            if question.isUp {
+                // Music does not close while the Mac asks about it, so Stop does not wait for that.
+                keepsTurn = true
+                opened.terminate()
+                Task.detached {
+                    _ = await wait({ opened.isTerminated }, until: { !question.isUp })
+                    await close(opened)
+                    turn.signal()
+                }
+            } else { await close(opened) }
+        }
         return answer
     }
 
@@ -141,14 +183,15 @@ final class Covers {
     private final class Question: @unchecked Sendable {
         let lock = NSLock()
         var isOpen = false, isAnswered = false
+        var isUp: Bool { lock.withLock { isOpen } }
     }
+    private static let latest = OSAllocatedUnfairLock<Question?>(initialState: nil)
 
-    private static func ask(_ ids: [String], _ cancelled: () -> Bool, _ waiting: (Syncer.Progress.Wait?) -> Void, _ found: (String, Data) -> Void, _ done: ([String]) -> Void) async -> Answer {
+    private static func ask(_ ids: [String], _ question: Question, _ cancelled: () -> Bool, _ waiting: (Syncer.Progress.Wait?) -> Void, _ found: (String, Data) -> Void, _ done: ([String]) -> Void) async -> Answer {
         let place = FileManager.default.temporaryDirectory.appendingPathComponent("iPodSim-covers-" + UUID().uuidString)
         guard (try? FileManager.default.createDirectory(at: place, withIntermediateDirectories: false)) != nil else { return .failed }
         defer { try? FileManager.default.removeItem(at: place) }
         // Checking can hang while the Mac's question is open, so it has its own thread and does not hold up Stop.
-        let question = Question()
         Thread.detachNewThread {
             let music = NSAppleEventDescriptor(bundleIdentifier: bundle)
             func check(asks: Bool) -> OSStatus { withExtendedLifetime(music) { AEDeterminePermissionToAutomateTarget(music.aeDesc, typeWildCard, typeWildCard, asks) } }

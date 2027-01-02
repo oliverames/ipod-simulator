@@ -9,6 +9,7 @@ Newest first. "Seen" means seen on the emulated screen or in the app.
 - The first sync on a busy Mac took about seven minutes for a few small files, about four of them reading the Music library for covers. The same sync later took 18 seconds.
 - Music syncs no longer delete movies, and movies added with `ipodfiles add` stay. A suspended iPod's saved state now goes just before its disk first changes, also when a keybag is installed.
 - Games from setup stay through later syncs, also after a games folder is added in Settings. On iPods set up by an earlier version, games that are in none of the chosen folders count as games from setup. Installing a keybag waits for a running sync, and an iPod cannot be erased during one.
+- Labels that went stale now follow: the count beside a folder after a sync, the keybag label after the iPod has run, and "Put away" in the library after a keybag is added. Stop no longer waits for Music while the Mac asks about controlling it, and a Music library that does not answer for ten minutes is left for the next sync.
 
 ## 2026-12-26
 

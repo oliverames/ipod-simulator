@@ -147,9 +147,10 @@ private struct Skipped: View {
 
 private struct MusicTab: View {
     @Binding var r: IPodRecord
+    @Environment(Store.self) private var store
     var body: some View {
         Form {
-            FolderSection(title: "Folders", hint: "Songs are copied onto the iPod. Your own files are only read.", kind: .music, folders: $r.music, capacity: r.capacity)
+            FolderSection(title: "Folders", hint: "Songs are copied onto the iPod. Your own files are only read.", kind: .music, folders: $r.music, capacity: r.capacity, isSyncing: store.syncs[r.id]?.isRunning == true)
             SyncSection(r: $r)
             Section("Storage") { StorageBar(r: r) }
             Skipped(items: r.skipped(.music))
@@ -159,9 +160,10 @@ private struct MusicTab: View {
 
 private struct MoviesTab: View {
     @Binding var r: IPodRecord
+    @Environment(Store.self) private var store
     var body: some View {
         Form {
-            FolderSection(title: "Folders", hint: FolderSection.movieHint, kind: .movies, folders: $r.movies, capacity: r.capacity)
+            FolderSection(title: "Folders", hint: FolderSection.movieHint, kind: .movies, folders: $r.movies, capacity: r.capacity, isSyncing: store.syncs[r.id]?.isRunning == true)
             SyncSection(r: $r)
             Section("Storage") { StorageBar(r: r) }
             Skipped(items: r.skipped(.movies))
@@ -171,9 +173,10 @@ private struct MoviesTab: View {
 
 private struct PhotosTab: View {
     @Binding var r: IPodRecord
+    @Environment(Store.self) private var store
     var body: some View {
         Form {
-            FolderSection(title: "Folders", hint: FolderSection.photoHint, kind: .photos, folders: $r.photos, capacity: r.capacity)
+            FolderSection(title: "Folders", hint: FolderSection.photoHint, kind: .photos, folders: $r.photos, capacity: r.capacity, isSyncing: store.syncs[r.id]?.isRunning == true)
             SyncSection(r: $r)
             Section("Storage") { StorageBar(r: r) }
             Skipped(items: r.skipped(.photos))
@@ -196,7 +199,7 @@ private struct GamesTab: View {
     var body: some View {
         let games = r.sync?.games ?? [], keybag = store.keybags[r.id]
         Form {
-            FolderSection(title: "Folders", hint: "Choose a folder that holds click wheel games in the form iTunes stored them on an iPod.", kind: .games, folders: $r.games, capacity: r.capacity)
+            FolderSection(title: "Folders", hint: "Choose a folder that holds click wheel games in the form iTunes stored them on an iPod.", kind: .games, folders: $r.games, capacity: r.capacity, isSyncing: store.syncs[r.id]?.isRunning == true)
             SyncSection(r: $r)
             if !games.isEmpty {
                 Section {
@@ -235,11 +238,11 @@ private struct GamesTab: View {
             }
             Skipped(items: r.skipped(.games))
         }
-        .task(id: Check(iPod: r.id, syncing: store.syncs[r.id]?.isRunning == true)) { await store.checkKeybag(r.id) }
+        .task(id: Check(iPod: r.id, isBusy: store.isBusy(r.id))) { await store.checkKeybag(r.id) }
     }
 
-    /// The disk is looked at again for another iPod and after each sync.
-    private struct Check: Equatable { let iPod: UUID, syncing: Bool }
+    /// The disk is looked at again for another iPod, after each sync and after the iPod has run, because its software can remove a keybag.
+    private struct Check: Equatable { let iPod: UUID, isBusy: Bool }
 
     @ViewBuilder private func status(_ a: Game.Access) -> some View {
         switch a {
