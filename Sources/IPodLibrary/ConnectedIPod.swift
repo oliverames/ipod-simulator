@@ -6,8 +6,8 @@ import Darwin
 import Glibc
 #endif
 
-/// A real iPod, mounted as a volume. Games are the only thing that is ever added to it. Its music database, photos, saved games,
-/// keybag and settings are left alone, and a game that is already there is never replaced.
+/// A real iPod, mounted as a volume. Only games and a keybag that the user supplies are ever added to it. Its music database, photos,
+/// saved games and settings are left alone, a game that is already there is never replaced, and its own keybag only after a copy is kept.
 public struct ConnectedIPod: Equatable, Sendable, Identifiable {
     /// What both iPods with video, the 5G and the 5.5G, call themselves over USB.
     public static let usbProduct = 0x1209
@@ -27,11 +27,12 @@ public struct ConnectedIPod: Equatable, Sendable, Identifiable {
     public var isTooOldForGames: Bool { software.map { $0.compare("1.2", options: .numeric) == .orderedAscending } ?? false }
 
     public enum Problem: LocalizedError, Equatable {
-        case disconnected, readOnly, badCopy(String), noLongerThere(String)
+        case disconnected, readOnly, hasKeybag, badCopy(String), noLongerThere(String)
         public var errorDescription: String? {
             switch self {
             case .disconnected: "The iPod was disconnected"
             case .readOnly: "This Mac can only read this iPod, not write to it"
+            case .hasKeybag: "This iPod already has a keybag, and it was not replaced"
             case .badCopy(let n): "\(n) did not arrive on the iPod intact"
             case .noLongerThere(let n): "\(n) can no longer be found on this Mac"
             }
@@ -69,8 +70,7 @@ public struct ConnectedIPod: Equatable, Sendable, Identifiable {
     /// Looks at the iPod again.
     public mutating func refresh() {
         gameIDs = Set(Self.child(Self.games, of: control).map(Self.names) ?? [])
-        let keybag = Self.child("iTunes", of: control).flatMap { Self.child("IC-Info.sidb", of: $0) }
-        let a = keybag.flatMap { try? FileManager.default.attributesOfItem(atPath: $0.path) }
+        let a = keybagFile.flatMap { try? FileManager.default.attributesOfItem(atPath: $0.path) }
         hasKeybag = a?[.type] as? FileAttributeType == .typeRegular && (a?[.size] as? NSNumber)?.intValue ?? 0 > 0
         isReadOnly = access(control.path, W_OK) != 0
         freeBytes = ((try? FileManager.default.attributesOfFileSystem(forPath: volume.path))?[.systemFreeSize] as? NSNumber)?.intValue ?? 0
@@ -82,8 +82,16 @@ public struct ConnectedIPod: Equatable, Sendable, Identifiable {
     public struct Progress: Sendable { public var done = 0, total = 0, doneBytes = 0, totalBytes = 0, current = "" }
     public struct Outcome: Sendable {
         public var added: [Game] = [], alreadyThere: [Game] = [], didNotFit: [Game] = []
+        public var keybag: KeybagResult?
         /// What ended the work early. The games in `added` are complete all the same.
         public var problem: String?, cancelled = false
+    }
+
+    public enum KeybagResult: Equatable, Sendable { case added, alreadyThere, replaced(backup: URL) }
+    /// A keybag file as the user supplied it. `backup` is an empty place on the Mac for the one it replaces. Without it, none is replaced.
+    public struct Keybag: Sendable {
+        let data: Data, backup: URL?
+        public init(_ data: Data, replacingInto backup: URL? = nil) { self.data = data; self.backup = backup }
     }
 
     private static let games = "Games_RO", incoming = "iPod Simulator Incoming"
@@ -95,7 +103,7 @@ public struct ConnectedIPod: Equatable, Sendable, Identifiable {
 
     /// Copies games as they are. Each one is written to a folder the iPod doesn't look in, read back, and only then moved into place
     /// in one step, so that pulling the cable never leaves half a game in the Games menu.
-    public mutating func add(_ offers: [GameOffer], cancelled: () -> Bool = { false }, report: (Progress) -> Void = { _ in }) -> Outcome {
+    public mutating func add(_ offers: [GameOffer], keybag: Keybag? = nil, cancelled: () -> Bool = { false }, report: (Progress) -> Void = { _ in }) -> Outcome {
         var out = Outcome(), p = Progress(total: offers.count, totalBytes: offers.reduce(0) { $0 + $1.game.bytes })
         let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("iPodGames-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: scratch) }
@@ -120,6 +128,7 @@ public struct ConnectedIPod: Equatable, Sendable, Identifiable {
                 p.doneBytes = start + o.game.bytes
                 report(p)
             }
+            if let keybag, !out.cancelled { out.keybag = try add(keybag) }
         } catch { out.problem = (Self.device(volume) == device ? error : Problem.disconnected).localizedDescription }
         return out
     }
@@ -132,6 +141,34 @@ public struct ConnectedIPod: Equatable, Sendable, Identifiable {
     /// Removes what an interrupted copy left behind. Only this app uses this folder.
     private func clear() throws {
         if let left = Self.child(Self.incoming, of: control) { try FileManager.default.removeItem(at: left) }
+    }
+
+    private var keybagFile: URL? { Self.child("iTunes", of: control).flatMap { Self.child("IC-Info.sidb", of: $0) } }
+    public func hasSameKeybag(as d: Data) -> Bool { keybagFile.flatMap { try? Data(contentsOf: $0) } == d }
+
+    private func add(_ k: Keybag) throws -> KeybagResult {
+        try check()
+        let fm = FileManager.default
+        if hasSameKeybag(as: k.data) { return .alreadyThere }
+        var kept: URL?
+        if hasKeybag, let old = keybagFile {
+            guard let backup = k.backup else { throw Problem.hasKeybag }
+            let to = backup.appendingPathComponent("IC-Info.sidb")
+            try fm.createDirectory(at: backup, withIntermediateDirectories: true)
+            guard try Self.copy(old, to, { false }, { _ in }), try Self.same(old, to) else { throw Problem.badCopy("The copy of the old keybag") }
+            kept = backup
+        }
+        let staging = control.appendingPathComponent(Self.incoming), staged = staging.appendingPathComponent("IC-Info.sidb")
+        try fm.createDirectory(at: staging, withIntermediateDirectories: true)
+        try k.data.write(to: staged)
+        try Self.settle(file: staged)
+        guard try Data(contentsOf: staged) == k.data else { throw Problem.badCopy("The keybag") }
+        let folder = Self.child("iTunes", of: control) ?? control.appendingPathComponent("iTunes")
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        // One step, so the iPod has either the old keybag or the new one. A locked file is refused here.
+        guard rename(staged.path, (keybagFile ?? folder.appendingPathComponent("IC-Info.sidb")).path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        try Self.settle(folder)
+        return kept.map { .replaced(backup: $0) } ?? .added
     }
 
     /// Returns false if it was cancelled.
@@ -189,6 +226,11 @@ public struct ConnectedIPod: Equatable, Sendable, Identifiable {
         if fcntl(fd, F_FULLFSYNC) == 0 { return }
         #endif
         guard fsync(fd) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+    }
+    private static func settle(file: URL) throws {
+        let h = try FileHandle(forUpdating: file)
+        defer { try? h.close() }
+        try settle(h.fileDescriptor)
     }
     private static func settle(_ folder: URL) throws {
         let fd = open(folder.path, O_RDONLY)

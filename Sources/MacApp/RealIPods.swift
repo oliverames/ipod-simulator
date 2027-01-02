@@ -1,3 +1,4 @@
+import IPodCore
 import IPodImport
 import IPodLibrary
 import SwiftUI
@@ -27,11 +28,11 @@ final class RealIPods {
         }
     }
 
-    func add(_ offers: [GameOffer], to iPod: ConnectedIPod) {
+    func add(_ offers: [GameOffer], keybag: ConnectedIPod.Keybag?, to iPod: ConnectedIPod) {
         guard job?.isRunning != true else { return }
         let j = AddJob()
         job = j
-        j.start(offers, iPod) { [weak self] in self?.look() }
+        j.start(offers, keybag, iPod) { [weak self] in self?.look() }
     }
     func clear() { if job?.isRunning != true { job = nil } }
 
@@ -52,12 +53,12 @@ final class AddJob {
     func cancel() { isStopping = true; stop.set() }
     func whenDone(_ f: @escaping () -> Void) { if isRunning { after.append(f) } else { f() } }
 
-    fileprivate func start(_ offers: [GameOffer], _ iPod: ConnectedIPod, done: @escaping () -> Void) {
+    fileprivate func start(_ offers: [GameOffer], _ keybag: ConnectedIPod.Keybag?, _ iPod: ConnectedIPod, done: @escaping () -> Void) {
         let stop = stop
         let awake = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "Copying games to an iPod")
         Task.detached(priority: .userInitiated) {
             var iPod = iPod
-            let o = iPod.add(offers, cancelled: { stop.isSet }) { p in Task { @MainActor in self.progress = p } }
+            let o = iPod.add(offers, keybag: keybag, cancelled: { stop.isSet }) { p in Task { @MainActor in self.progress = p } }
             await MainActor.run {
                 ProcessInfo.processInfo.endActivity(awake)
                 self.outcome = o
@@ -99,6 +100,11 @@ private extension ConnectedIPod {
     var title: String { model.map { "\($0.title) (\($0.rawValue))" } ?? "iPod with video" }
 }
 
+private struct FoundKeybag: Identifiable, Equatable {
+    let from: String, data: Data
+    var id: Data { data }
+}
+
 private struct AddGamesSheet: View {
     /// The iPod as it was when the sheet opened. `now` is how it is.
     let iPod: ConnectedIPod
@@ -111,15 +117,22 @@ private struct AddGamesSheet: View {
     @State private var picking = false
     @State private var ejecting = false
     @State private var problem: String?
+    @State private var keybags: [FoundKeybag] = []
+    @State private var keybag: Data?
+    @State private var addsKeybag = true
+    @State private var confirming = false
 
     private var now: ConnectedIPod? { real.all.first { $0.id == iPod.id } }
+    /// Whether the chosen keybag differs from one that the iPod already has.
+    private var replaces: Bool { keybag.map { k in now.map { $0.hasKeybag && !$0.hasSameKeybag(as: k) } ?? false } ?? false }
+    private var keybagToAdd: Data? { addsKeybag ? keybag.flatMap { k in now?.hasSameKeybag(as: k) == false ? k : nil } : nil }
     private var selected: [GameOffer] { (offers ?? []).filter { chosen.contains($0.id) && now?.has($0.game) == false } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Add Games to \u{201C}\(iPod.name)\u{201D}").font(.title2.bold())
-                Text("Only the games are added. Music, movies, photos, saved games and the games already on the iPod stay as they are.")
+                Text("Only games and their keybag are added. Music, movies, photos, saved games and the games already on the iPod stay as they are.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }.padding(24)
             Divider()
@@ -131,6 +144,16 @@ private struct AddGamesSheet: View {
         .interactiveDismissDisabled(real.job?.isRunning == true)
         .task(id: folders) { await find() }
         .fileImporter(isPresented: $picking, allowedContentTypes: [.folder], allowsMultipleSelection: true) { r in folders += (try? r.get()) ?? [] }
+        .confirmationDialog("Replace the keybag on \u{201C}\(iPod.name)\u{201D}?", isPresented: $confirming) {
+            Button("Replace and Add", role: .destructive) { begin() }
+        } message: { Text("The iPod already has a different one. Games and videos that need it may stop playing. A copy of the old keybag is kept on this Mac.") }
+    }
+
+    private func begin() {
+        guard let now else { return }
+        let date = Date().formatted(.verbatim("\(year: .defaultDigits)-\(month: .twoDigits)-\(day: .twoDigits) \(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased)).\(minute: .twoDigits).\(second: .twoDigits)", timeZone: .current, calendar: .current))
+        let backup = store.home.appendingPathComponent("iPod Keybags").appendingPathComponent("\(iPod.name) \(date)")
+        real.add(selected, keybag: keybagToAdd.map { .init($0, replacingInto: replaces ? backup : nil) }, to: now)
     }
 
     // MARK: Choosing
@@ -174,14 +197,22 @@ private struct AddGamesSheet: View {
                 if now.isReadOnly { warning("This Mac can only read this iPod, so nothing can be added to it.") }
                 if now.isTooOldForGames { warning("This iPod has software \(now.software ?? ""). Games need version 1.2 or later.") }
                 if locked {
-                    if now.hasKeybag {
-                        Label("This iPod has a keybag, the file with its keys for iTunes Store games. Games it has no key for are listed in the Games menu but won\u{2019}t start. The app can\u{2019}t tell which ones those are.", systemImage: "key")
-                    } else {
-                        warning("These games may not start. They come from the iTunes Store, and this iPod has no keybag, the file with its keys for them (IC-Info.sidb). iTunes makes one for each iPod when it syncs games to it. This app doesn\u{2019}t add one.")
-                    }
+                    keybagRow(now)
+                    Text("Games from the iTunes Store only start if the iPod has a keybag (IC-Info.sidb) that fits it and has their keys. The app can\u{2019}t check that in advance.").foregroundStyle(.secondary)
                 }
             }.font(.callout)
         }
+    }
+    @ViewBuilder private func keybagRow(_ now: ConnectedIPod) -> some View {
+        if keybags.count > 1 {
+            Picker("Keybag", selection: $keybag) { ForEach(keybags) { Text($0.from).tag(Optional($0.data)) } }
+        }
+        if let keybag {
+            if now.hasSameKeybag(as: keybag) { Label("The keybag is already on this iPod", systemImage: "key") }
+            else if replaces { Toggle("Replace the different keybag on this iPod", isOn: $addsKeybag).toggleStyle(.checkbox) }
+            else { Toggle("Copy the keybag too", isOn: $addsKeybag).toggleStyle(.checkbox) }
+        } else if now.hasKeybag { Label("This iPod has a keybag", systemImage: "key") }
+        else { warning("This iPod has no keybag, so these games won\u{2019}t start. If you have the file, choose the folder it is in.") }
     }
     private func warning(_ s: String) -> some View { Label(s, systemImage: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor) }
 
@@ -197,7 +228,21 @@ private struct AddGamesSheet: View {
                 .filter { $0.game.runsOnVideo && seen.insert($0.id).inserted }
                 .sorted { $0.game.name.localizedStandardCompare($1.game.name) == .orderedAscending }
         }.value
+        // A keybag comes from the chosen folders first, then from the simulated iPods.
+        let disks = store.iPods.filter { store.syncs[$0.id]?.isRunning != true }.map { ($0.name, store.disk($0.id).path) }
+        let bags = await Task.detached { () -> [FoundKeybag] in
+            var out: [FoundKeybag] = []
+            func take(_ from: String, _ d: Data?) { if let d, !d.isEmpty, !out.contains(where: { $0.data == d }) { out.append(FoundKeybag(from: from, data: d)) } }
+            for f in chosenFolders { take(f.lastPathComponent, try? Data(contentsOf: f.appendingPathComponent("IC-Info.sidb"))) }
+            for (name, path) in disks { take(name, try? FATVolume(DiskImage(path: path)).read(FATVolume.keybag)) }
+            return out
+        }.value
         guard !Task.isCancelled else { return }
+        if bags != keybags {
+            keybags = bags
+            keybag = bags.first?.data
+            addsKeybag = !replaces // replacing one is for the person to choose
+        }
         let old = Set((offers ?? []).map(\.id))
         chosen.formUnion(found.map(\.id).filter { !old.contains($0) })
         offers = found
@@ -211,9 +256,15 @@ private struct AddGamesSheet: View {
                 if let p = problem ?? o.problem { warning(p) }
                 if !o.added.isEmpty { Label(o.added.count == 1 ? "1 game added" : "\(o.added.count) games added", systemImage: "checkmark.circle.fill").symbolRenderingMode(.multicolor).font(.headline) }
                 else if o.cancelled { Text("Stopped. Nothing was added.").font(.headline) }
+                switch o.keybag {
+                case .added?: Label("Keybag copied", systemImage: "key")
+                case .replaced(let backup)?:
+                    HStack { Label("Keybag replaced. The old one is kept on this Mac.", systemImage: "key"); Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([backup]) } }
+                case .alreadyThere?, nil: EmptyView()
+                }
                 if !o.didNotFit.isEmpty { warning("No room for \(o.didNotFit.map(\.name).formatted())") }
                 if o.problem != nil { Text("No part of an unfinished game is in the Games menu. You can add the rest again.").foregroundStyle(.secondary) }
-                if o.added.contains(where: \.licensed) { Text("A game that is listed but doesn\u{2019}t start has no key on this iPod.").foregroundStyle(.secondary) }
+                if o.added.contains(where: \.licensed) { Text("If a game is listed but doesn\u{2019}t start, the iPod\u{2019}s keybag has no key for it or doesn\u{2019}t fit this iPod.").foregroundStyle(.secondary) }
                 if now != nil { Text("Eject the iPod before you disconnect it. The games are in Extras, Games.").foregroundStyle(.secondary) }
             } else {
                 let p = job.progress
@@ -245,8 +296,8 @@ private struct AddGamesSheet: View {
                 }
             } else {
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button(selected.count == 1 ? "Add 1 Game" : "Add \(selected.count) Games") { if let now { real.add(selected, to: now) } }
-                    .keyboardShortcut(.defaultAction).disabled(selected.isEmpty || now?.isReadOnly != false)
+                Button(selected.isEmpty && keybagToAdd != nil ? "Add Keybag" : selected.count == 1 ? "Add 1 Game" : "Add \(selected.count) Games") { if replaces, keybagToAdd != nil { confirming = true } else { begin() } }
+                    .keyboardShortcut(.defaultAction).disabled(selected.isEmpty && keybagToAdd == nil || now?.isReadOnly != false)
             }
         }
     }

@@ -20,7 +20,8 @@ usage:
 Use these only while the iPod is off.
 
   ipodfiles connected                                 show the real iPods connected to this Mac
-  ipodfiles addgames <volume> <games folder>...       add games to a real iPod, and nothing else
+  ipodfiles addgames <volume> <games folder>...       add games to a real iPod, and a keybag if a folder has IC-Info.sidb
+                                                      and the iPod has none
 """
 func die(_ s: String) -> Never { FileHandle.standardError.write(Data((s + "\n").utf8)); exit(1) }
 let a = Array(CommandLine.arguments.dropFirst())
@@ -33,7 +34,9 @@ if a == ["connected"] {
 guard a.count >= 2 else { die(usage) }
 if a[0] == "addgames", a.count > 2 {
     guard var p = ConnectedIPod.connected().first(where: { $0.volume.path == a[1] }) else { die("No iPod with video is connected at \(a[1]).") }
-    let o = p.add(a.dropFirst(2).flatMap { Game.find(in: URL(fileURLWithPath: $0)) }.filter(\.runsOnVideo).map { GameOffer($0) })
+    let o = p.add(a.dropFirst(2).flatMap { Game.find(in: URL(fileURLWithPath: $0)) }.filter(\.runsOnVideo).map { GameOffer($0) },
+                  keybag: a.dropFirst(2).lazy.compactMap { try? Data(contentsOf: URL(fileURLWithPath: $0).appendingPathComponent("IC-Info.sidb")) }.first.map { .init($0) })
+    if let k = o.keybag { print(k == .added ? "keybag added" : "keybag already there") }
     print("added \(o.added.count), already there \(o.alreadyThere.count), no room for \(o.didNotFit.count)")
     if let e = o.problem { die(e) }
     exit(0)

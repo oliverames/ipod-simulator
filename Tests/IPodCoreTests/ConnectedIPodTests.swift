@@ -75,6 +75,28 @@ final class ConnectedIPodTests: XCTestCase {
         XCTAssertEqual(after["iPod_Control/Games_RO/22222/Executables/game.bin"], try Data(contentsOf: mac.appendingPathComponent("22222/Executables/game.bin")))
     }
 
+    func testAKeybagIsAddedAndOnlyReplacedAfterACopy() throws {
+        let before = try contents(), mine = Data("mine".utf8), theirs = Data("theirs".utf8), path = "iPod_Control/iTunes/IC-Info.sidb"
+        let backup = root.appendingPathComponent("Backup")
+        var ipod = try connect()
+        XCTAssertEqual(ipod.add([], keybag: .init(mine)).keybag, .added)
+        XCTAssertTrue(ipod.hasKeybag)
+        XCTAssertEqual(ipod.add([], keybag: .init(mine)).keybag, .alreadyThere)
+        let refused = ipod.add([GameOffer(try game("22222"))], keybag: .init(theirs))
+        XCTAssertEqual(refused.added.count, 1)
+        XCTAssertEqual(refused.problem, ConnectedIPod.Problem.hasKeybag.localizedDescription)
+        XCTAssertEqual(try contents()[path], mine)
+        XCTAssertEqual(ipod.add([], keybag: .init(theirs, replacingInto: backup)).keybag, .replaced(backup: backup))
+        XCTAssertEqual(try contents()[path], theirs)
+        XCTAssertEqual(try Data(contentsOf: backup.appendingPathComponent("IC-Info.sidb")), mine)
+        // A backup is never written over, and without one the iPod keeps what it has.
+        XCTAssertNotNil(ipod.add([], keybag: .init(mine, replacingInto: backup)).problem)
+        let after = try contents()
+        XCTAssertEqual(after[path], theirs)
+        for (p, d) in before { XCTAssertEqual(after[p], d, p) }
+        XCTAssertFalse(after.keys.contains { $0.contains("Incoming") })
+    }
+
     func testStoppingLeavesNoPartOfAGame() throws {
         let before = try contents(), one = try game("1", size: 10), two = try game("2")
         var ipod = try connect(), asked = 0
