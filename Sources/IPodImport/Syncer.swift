@@ -28,7 +28,9 @@ public final class Syncer {
     public struct Outcome: Sendable {
         /// False when the iPod already matched, in which case nothing was written.
         public var changed = false
-        public var songs = 0, movies = 0, photos = 0, added = 0, removed = 0, converted = 0, games: [Game] = [], freeBytes = 0, totalBytes = 0, skipped: [Skipped] = [], cancelled = false
+        public var songs = 0, movies = 0, photos = 0, added = 0, removed = 0, converted = 0, freeBytes = 0, totalBytes = 0, skipped: [Skipped] = [], cancelled = false
+        /// Nil when the sync did not get to the games, so the iPod has the same ones as before.
+        public var games: [Game]?
     }
     public enum Failure: LocalizedError {
         case unreadable(String)
@@ -106,8 +108,8 @@ public final class Syncer {
         return (n, bytes)
     }
 
-    /// Leave something out to keep that part as it is.
-    public func run(music: [URL]? = nil, movies: [URL]? = nil, photos: [URL]? = nil, games: [URL]? = nil, skipped known: [Skipped] = [], limit: Int? = nil, cancelled: @escaping @Sendable () -> Bool = { false },
+    /// Leave something out to keep that part as it is. `kept` are games that stay although no folder has them.
+    public func run(music: [URL]? = nil, movies: [URL]? = nil, photos: [URL]? = nil, games: [URL]? = nil, kept: [Game] = [], skipped known: [Skipped] = [], limit: Int? = nil, cancelled: @escaping @Sendable () -> Bool = { false },
                     report: @escaping @Sendable (Progress) -> Void) async throws -> Outcome {
         var result = Outcome(), p = Progress(freeBytes: storage.volume.freeBytes)
         report(p)
@@ -208,20 +210,26 @@ public final class Syncer {
         if let games, !result.cancelled {
             let found = games.flatMap(Game.find), have = Set(storage.gamesOnIPod()), usable = found.filter(\.runsOnVideo)
             p = Progress(phase: .games, total: found.count, freeBytes: storage.volume.freeBytes)
-            for id in have.subtracting(usable.map(\.id)) { try storage.removeGame(id); result.changed = true }
+            for id in storage.outdatedGames(wanted: Set(usable.map(\.id)), kept: Set(kept.map(\.id))) { try storage.removeGame(id); result.changed = true }
+            var there = kept.filter { k in have.contains(k.id) && !usable.contains { $0.id == k.id } }
             for g in found {
-                if cancelled() { result.cancelled = true; break }
+                if cancelled() { result.cancelled = true }
+                if result.cancelled {
+                    if g.runsOnVideo, have.contains(g.id) { there.append(g) }
+                    continue
+                }
                 p.current = g.name
                 report(p)
                 func skip(_ why: String) { result.skipped.append(Skipped(path: g.folder!.path, reason: why, kind: .games)) }
                 if !g.runsOnVideo { skip("Not made for this iPod") }
-                else if have.contains(g.id) { result.games.append(g) }
+                else if have.contains(g.id) { there.append(g) }
                 else if storage.volume.freeBytes < g.bytes + 50_000_000 { skip("The iPod is full") }
-                else { try storage.add(g); result.games.append(g); result.changed = true }
+                else { try storage.add(g); there.append(g); result.changed = true }
                 p.done += 1
                 p.freeBytes = storage.volume.freeBytes
                 report(p)
             }
+            result.games = there
         }
         result.changed = result.changed || result.added + result.removed > 0
         p.phase = .finishing

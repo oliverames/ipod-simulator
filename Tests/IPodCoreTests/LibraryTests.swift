@@ -38,6 +38,30 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(storage.tracks.map(\.title), ["Song", "Podcast", "Movie", "Added by itself"])
     }
 
+    private func game(_ id: String, in place: String) throws -> Game {
+        let f = folder.appendingPathComponent(place).appendingPathComponent(id)
+        try FileManager.default.createDirectory(at: f, withIntermediateDirectories: true)
+        let about: [String: Any] = ["Name": "Game \(id)", "Platforms": [["PlatformID": 1, "ExecutablePath": "game.bin"]]]
+        try PropertyListSerialization.data(fromPropertyList: about, format: .xml, options: 0).write(to: f.appendingPathComponent("Manifest.plist"))
+        return try XCTUnwrap(Game(folder: f))
+    }
+
+    /// Syncing a games folder used to delete the games that setup had copied.
+    func testSyncingAGamesFolderKeepsTheGamesFromSetup() throws {
+        let storage = try IPodStorage(DiskImage(path: image))
+        for g in [try game("11002", in: "Setup"), try game("AAAAA", in: "Mine"), try game("BBBBB", in: "Mine")] { try storage.add(g) }
+        XCTAssertEqual(storage.outdatedGames(wanted: ["AAAAA"], kept: ["11002"]), ["BBBBB"])
+        XCTAssertEqual(storage.outdatedGames(wanted: [], kept: ["11002"]), ["AAAAA", "BBBBB"])
+    }
+
+    /// Earlier versions did not record which games came from setup.
+    func testGamesFromSetupAreFoundOnOlderIPods() throws {
+        let setup = try game("11002", in: "Setup"), mine = try game("AAAAA", in: "Mine"), near = try game("BBBBB", in: "Mine too")
+        let chosen = folder.appendingPathComponent("Mine").path
+        XCTAssertEqual(Game.fromSetup([setup, mine, near], folders: [chosen]).map(\.id), ["11002", "BBBBB"])
+        XCTAssertEqual(Game.fromSetup([setup, mine], folders: []).map(\.id), ["11002", "AAAAA"])
+    }
+
     func testPhotosAreRememberedAndRemoved() throws {
         let albums = [PhotoAlbum(name: "Coast", photos: ["/p/1.jpg|1|1", "/p/2.jpg|1|1"]), PhotoAlbum(name: "Hills", photos: ["/p/3.jpg|1|1"])]
         let pictures = try Thumbnails.photos.map { f in try file("\(f.id)", [UInt8](repeating: 7, count: 3 * f.bytes)) }
