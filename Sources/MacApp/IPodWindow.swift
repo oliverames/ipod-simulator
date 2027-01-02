@@ -103,7 +103,7 @@ private struct Notice: View {
             if let job = store.syncs[id], job.isRunning, !session.isOn {
                 Text(job.title).font(.headline).monospacedDigit()
                 ProgressView(value: job.fraction).frame(width: 220).id(job.fraction == nil)
-                Text(job.progress.current.isEmpty ? " " : job.progress.current).foregroundStyle(.secondary).lineLimit(1)
+                Text(job.detail).foregroundStyle(.secondary).lineLimit(1)
                 Button("Stop") { job.cancel() }
             } else {
                 switch session.power {
