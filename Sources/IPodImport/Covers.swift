@@ -24,20 +24,27 @@ final class Covers {
 
     /// Reads the Mac's Music library, which can take minutes on a busy Mac. Returns false if it cannot be read or the person stops waiting.
     func openLibrary(cancelled: () -> Bool, waiting: (Syncer.Progress.Wait?) -> Void) async -> Bool {
-        let question = Question { MusicAuthorization.currentStatus == .notDetermined }
-        defer { question.close(); waiting(nil) }
-        let box = Box()
-        Thread.detachNewThread { let l = Self.load(); box.lock.withLock { box.library = l; box.isReady = true } }
+        defer { waiting(nil) }
+        let box = Box(), asked = Date()
+        Task.detached {
+            // The status MusicKit keeps can stay undecided after someone has answered, so the answer itself is waited for.
+            // Asking without a stated reason would end the process, and only the app states one.
+            if Bundle.main.object(forInfoDictionaryKey: "NSAppleMusicUsageDescription") != nil { _ = await MusicAuthorization.request() }
+            box.lock.withLock { box.isAnswered = true }
+            Thread.detachNewThread { let l = Self.load(); box.lock.withLock { box.library = l; box.isReady = true } }
+        }
         guard await Self.wait(cancelled, until: {
-            waiting(question.isOpen ? .permission : .musicLibrary)
-            return box.lock.withLock { box.isReady }
+            let (isAnswered, isReady) = box.lock.withLock { (box.isAnswered, box.isReady) }
+            // Once the Mac knows the answer, it replies at once.
+            waiting(isAnswered || Date().timeIntervalSince(asked) < 1 ? .musicLibrary : .permission)
+            return isReady
         }) else { return false }
         library = box.library
         return library != nil
     }
     private final class Box: @unchecked Sendable {
         let lock = NSLock()
-        var library: [String: ITLibMediaItem]?, isReady = false
+        var library: [String: ITLibMediaItem]?, isAnswered = false, isReady = false
     }
 
     /// Keeps checking whether the Mac is still waiting for someone to allow something.
