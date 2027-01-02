@@ -79,7 +79,10 @@ public struct ConnectedIPod: Equatable, Sendable, Identifiable {
 
     // MARK: Adding games
 
-    public struct Progress: Sendable { public var done = 0, total = 0, doneBytes = 0, totalBytes = 0, current = "" }
+    public struct Progress: Sendable {
+        public var done = 0, total = 0, doneBytes = 0, totalBytes = 0, current = ""
+        public init(total: Int = 0, totalBytes: Int = 0) { self.total = total; self.totalBytes = totalBytes }
+    }
     public struct Outcome: Sendable {
         public var added: [Game] = [], alreadyThere: [Game] = [], didNotFit: [Game] = []
         public var keybag: KeybagResult?
@@ -163,8 +166,8 @@ public struct ConnectedIPod: Equatable, Sendable, Identifiable {
         try k.data.write(to: staged)
         try Self.settle(file: staged)
         guard try Data(contentsOf: staged) == k.data else { throw Problem.badCopy("The keybag") }
-        let folder = Self.child("iTunes", of: control) ?? control.appendingPathComponent("iTunes")
-        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Self.removeSideFile(of: staged)
+        let folder = try made("iTunes")
         // One step, so the iPod has either the old keybag or the new one. A locked file is refused here.
         guard rename(staged.path, (keybagFile ?? folder.appendingPathComponent("IC-Info.sidb")).path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         try Self.settle(folder)
@@ -183,10 +186,14 @@ public struct ConnectedIPod: Equatable, Sendable, Identifiable {
             guard try Self.copy(f.url, to, cancelled, wrote) else { return false }
             guard try Self.same(f.url, to) else { throw Problem.badCopy(g.name) }
         }
+        for f in g.files {
+            var made = staged
+            for part in f.path.split(separator: "/") { made.appendPathComponent(String(part)); try Self.removeSideFile(of: made) }
+        }
+        try Self.removeSideFile(of: staged)
         for f in folders { try Self.settle(f) }
         try check()
-        let place = Self.child(Self.games, of: control) ?? control.appendingPathComponent(Self.games)
-        try fm.createDirectory(at: place, withIntermediateDirectories: true)
+        let place = try made(Self.games)
         try fm.moveItem(at: staged, to: place.appendingPathComponent(g.id)) // fails if the name is taken
         try Self.settle(place)
         return true
@@ -219,6 +226,20 @@ public struct ConnectedIPod: Equatable, Sendable, Identifiable {
             if p != q { return false }
             if p.isEmpty { return true }
         }
+    }
+    /// A folder in iPod_Control, made if it isn't there.
+    private func made(_ name: String) throws -> URL {
+        if let there = Self.child(name, of: control) { return there }
+        let new = control.appendingPathComponent(name)
+        try FileManager.default.createDirectory(at: new, withIntermediateDirectories: false)
+        try Self.removeSideFile(of: new)
+        return new
+    }
+    /// macOS marks what an app writes with an attribute. An iPod formatted for Windows can't hold those, so each one becomes a hidden
+    /// "._" file, which FileManager leaves out of its lists. Used only on what this app made.
+    private static func removeSideFile(of item: URL) throws {
+        let side = item.deletingLastPathComponent().appendingPathComponent("._" + item.lastPathComponent)
+        guard unlink(side.path) == 0 || errno == ENOENT else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
     }
     /// Waits until the iPod has it on its disk.
     private static func settle(_ fd: Int32) throws {
