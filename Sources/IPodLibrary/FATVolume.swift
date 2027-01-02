@@ -60,6 +60,11 @@ public final class FATVolume {
 
     public func exists(_ path: String) -> Bool { find(path) != nil }
 
+    /// The file with the keys for games from the iTunes Store. iTunes normally writes it.
+    public static let keybag = "iPod_Control/iTunes/IC-Info.sidb"
+    /// Whether that file is here. This says nothing about which iPod or games it was made for.
+    public var hasKeybag: Bool { find(Self.keybag).map { !$0.isDirectory && $0.size > 0 } ?? false }
+
     public func list(_ path: String) throws -> [Entry] {
         try entries(directory(path)).filter { $0.name != "." && $0.name != ".." }
     }

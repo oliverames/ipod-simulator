@@ -40,7 +40,7 @@ Total: 54 games. `iTunes.Games.Files.7z` holds the `.ipg` packages and is not ne
 1. Open **New iPod** in the app. Steps: choose model, get Apple's software, name and storage, Media (music), then **Preserved games**.
 2. In the **Preserved games** step either click **Download All Games** — downloads `iPod.Games.Files.7z` from the Clickwheel Games Preservation Project release on GitHub and extracts the two `Games_RO` folders — or use **Manual Setup…** to pick a folder that holds `iPod.Games.Files.7z` plus `IC-Info.sidb`, or an already-extracted games folder.
 3. Finish creating the iPod. The assistant copies the game folders onto the iPod during creation and installs `IC-Info.sidb` with `Store.installPreservedKeybag(_:archiveDir:)`. GitHub's release does not contain `IC-Info.sidb`, so after a download the keybag is added separately: **Settings → Games → Add Keybag Folder…**, picking any folder that contains `IC-Info.sidb`.
-4. **Sync**. The games copy to `iPod_Control/games_RO`. Without the keybag, games show "Needs iTunes authorization"; with it, they launch. Without the app, the same file can be written with:
+4. **Sync**. The games copy to `iPod_Control/games_RO`. Without the keybag, **Settings → Games** shows "Needs a keybag" and the games don't start. With one it shows "Keybag installed", and the games start if the keybag matches the iPod (see the identity note below). Without the app, the same file can be written with:
 
 ```sh
 ./scripts/copy-ic-info.sh <archive_dir> <disk image>
