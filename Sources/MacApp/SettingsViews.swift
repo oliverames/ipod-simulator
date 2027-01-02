@@ -8,13 +8,15 @@ struct IPodSettings: View {
     let id: UUID, last: IPodRecord
     @Environment(Store.self) private var store
     @State private var tab = Tab.general
-    enum Tab: Hashable { case general, music, games, controls }
+    enum Tab: Hashable { case general, music, movies, photos, games, controls }
 
     var body: some View {
         let r = Binding<IPodRecord>(get: { store[id] ?? last }, set: { new in store.edit(id) { $0 = new } })
         TabView(selection: $tab) {
             SwiftUI.Tab("General", systemImage: "gearshape", value: Tab.general) { General(r: r).frame(height: 500) }
             SwiftUI.Tab("Music", systemImage: "music.note", value: Tab.music) { MusicTab(r: r).frame(height: 500) }
+            SwiftUI.Tab("Movies", systemImage: "film", value: Tab.movies) { MoviesTab(r: r).frame(height: 500) }
+            SwiftUI.Tab("Photos", systemImage: "photo.on.rectangle", value: Tab.photos) { PhotosTab(r: r).frame(height: 500) }
             SwiftUI.Tab("Games", systemImage: "gamecontroller", value: Tab.games) { GamesTab(r: r).frame(height: 500) }
             SwiftUI.Tab("Controls", systemImage: "computermouse", value: Tab.controls) { ControlsTab(r: r).frame(height: 500) }
         }
@@ -105,7 +107,7 @@ private struct SyncSection: View {
                 }
                 Spacer()
                 if let job { Button("Stop") { job.cancel() } }
-                else { Button("Sync Now") { store.sync(r.id) }.disabled(r.music.isEmpty && r.games.isEmpty).help("Sync now (\u{21E7}\u{2318}S)") }
+                else { Button("Sync Now") { store.sync(r.id) }.disabled(r.folders.isEmpty).help("Sync now (\u{21E7}\u{2318}S)") }
             }
         } footer: {
             if store.sessions[r.id]?.isOn == true { Text("The iPod is on. It is put away while it syncs, then starts again.").font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading) }
@@ -150,10 +152,40 @@ private struct MusicTab: View {
             FolderSection(title: "Folders", hint: "Songs are copied onto the iPod. Your own files are only read.", kind: .music, folders: $r.music, capacity: r.capacity)
             SyncSection(r: $r)
             Section("Storage") { StorageBar(r: r) }
-            Skipped(items: r.sync?.skipped.filter { !isGame($0) } ?? [])
+            Skipped(items: r.skipped(.music))
         }
     }
-    private func isGame(_ s: Syncer.Skipped) -> Bool { r.games.contains { s.path.hasPrefix($0.url.path) } }
+}
+
+private struct MoviesTab: View {
+    @Binding var r: IPodRecord
+    var body: some View {
+        Form {
+            FolderSection(title: "Folders", hint: FolderSection.movieHint, kind: .movies, folders: $r.movies, capacity: r.capacity)
+            SyncSection(r: $r)
+            Section("Storage") { StorageBar(r: r) }
+            Skipped(items: r.skipped(.movies))
+        }
+    }
+}
+
+private struct PhotosTab: View {
+    @Binding var r: IPodRecord
+    var body: some View {
+        Form {
+            FolderSection(title: "Folders", hint: FolderSection.photoHint, kind: .photos, folders: $r.photos, capacity: r.capacity)
+            SyncSection(r: $r)
+            Section("Storage") { StorageBar(r: r) }
+            Skipped(items: r.skipped(.photos))
+        }
+    }
+}
+
+private extension IPodRecord {
+    func skipped(_ kind: Syncer.Kind) -> [Syncer.Skipped] {
+        // Syncs from before movies and photos say no kind, and were of music or games.
+        (sync?.skipped ?? []).filter { s in (s.kind ?? (games.contains { s.path.hasPrefix($0.url.path) } ? .games : .music)) == kind }
+    }
 }
 
 private struct GamesTab: View {
@@ -199,7 +231,7 @@ private struct GamesTab: View {
                         .help("Select the archive folder that holds the game folders plus IC-Info.sidb.")
                 } header: { Text("Keybag") }
             }
-            Skipped(items: r.sync?.skipped.filter { s in r.games.contains { s.path.hasPrefix($0.url.path) } } ?? [])
+            Skipped(items: r.skipped(.games))
         }
         .task(id: Check(iPod: r.id, syncing: store.syncs[r.id]?.isRunning == true)) { await store.checkKeybag(r.id) }
     }

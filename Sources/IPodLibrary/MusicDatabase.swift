@@ -1,7 +1,9 @@
 import Foundation
 
 public struct Track: Codable, Equatable {
-    public enum Media: Int, Codable { case song = 1, video = 2, podcast = 4, audiobook = 8, musicVideo = 32, show = 64 }
+    public enum Media: Int, Codable { case song = 1, video = 2, podcast = 4, audiobook = 8, musicVideo = 32, show = 64
+        public var isVideo: Bool { [.video, .musicVideo, .show].contains(self) }
+    }
     public var id = 0
     public var key: UInt64 = 0
     public var title = "", artist = "", album = "", albumArtist = "", genre = "", composer = ""
@@ -14,8 +16,14 @@ public struct Track: Codable, Equatable {
     public var show: String?, summary: String?, season: Int?, episode: Int? // podcasts and television
     public var added = Date()
     public var artwork: Int? // position of its picture in the thumbnail files
-    public var source = "" // digest of the original, so that it is not imported twice
+    public var source = "" // the original's path, size and date from a folder sync, or only its path when added by itself
     public init() {}
+
+    /// Whether a folder sync brought it, rather than someone adding the one file.
+    public var isFromFolder: Bool {
+        let parts = source.split(separator: "|", omittingEmptySubsequences: false)
+        return parts.count > 2 && parts.suffix(2).allSatisfy { Int($0) != nil }
+    }
 }
 
 public struct Playlist: Codable, Equatable {
@@ -82,7 +90,7 @@ enum MusicDatabase {
         let long = t.media == .podcast || t.media == .audiobook
         r.put(165, long ? 1 : 0, 1); r.put(166, long ? 1 : 0, 1); r.put(167, t.media == .podcast ? 1 : 0, 1)
         r.put(168, t.key); r.put(176, t.hasLyrics ? 1 : 0, 1)
-        r.put(177, [.video, .musicVideo, .show].contains(t.media) ? 1 : 0, 1); r.put(178, t.plays == 0 && t.media == .podcast ? 2 : 1, 1)
+        r.put(177, t.media.isVideo ? 1 : 0, 1); r.put(178, t.plays == 0 && t.media == .podcast ? 2 : 1, 1)
         r.put(208, t.media.rawValue); r.put(212, t.season ?? 0); r.put(216, t.episode ?? 0)
         for s in strings { r.append(s) }
         return r.closed()

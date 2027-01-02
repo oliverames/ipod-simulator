@@ -73,7 +73,7 @@ final class Hints {
             case .back: "Go back with \(Control.of(.menu).keyText), or a right click. Hold it for the main menu."
             case .volume: "On Now Playing, scrolling changes the volume. Press \(Control.of(.play).keyText) to pause."
             case .hold: "\(Control.of(.hold).keyText) turns on Hold, so stray keys do nothing."
-            case .music: "This iPod is empty. Choose a music folder in its settings."
+            case .music: "This iPod is empty. Choose folders with music, movies or photos in its settings."
             case .resume: "This iPod continues where you left it. Closing its window puts it away again."
             }
         }

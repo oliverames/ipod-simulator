@@ -72,7 +72,7 @@ struct IPodWindow: View {
     private func firstTips(_ r: IPodRecord) {
         Task {
             try? await Task.sleep(for: .seconds(4))
-            if r.music.isEmpty && (r.sync?.songs ?? 0) == 0 { hints.offer(.music, id) }
+            if r.folders.isEmpty && r.isEmpty { hints.offer(.music, id) }
             else if store.session(id).resumed { hints.offer(.resume, id) } else { hints.offer(.scroll, id) }
         }
     }
@@ -82,10 +82,13 @@ extension IPodRecord {
     var body: BodyShape { shape ?? .whole }
     var paint: Paint? { switch finish ?? .white { case .glass: nil; case .white: .white; case .black: .black } }
     var contentText: String {
-        let songs = sync?.songs ?? 0, games = sync?.games.count ?? 0
-        if songs == 0 && games == 0 { return "No music" }
-        return [songs == 1 ? "1 song" : "\(songs.formatted()) songs", games == 0 ? nil : games == 1 ? "1 game" : "\(games) games"].compactMap { $0 }.joined(separator: ", ")
+        func text(_ n: Int, _ one: String) -> String? { n == 0 ? nil : n == 1 ? "1 \(one)" : "\(n.formatted()) \(one)s" }
+        if isEmpty { return "Nothing copied yet" }
+        return [text(sync?.songs ?? 0, "song"), text(sync?.movies ?? 0, "movie"), text(sync?.photos ?? 0, "photo"), text(sync?.games.count ?? 0, "game")]
+            .compactMap { $0 }.joined(separator: ", ")
     }
+    /// Whether no sync has put anything on it.
+    var isEmpty: Bool { (sync?.songs ?? 0) + (sync?.movies ?? 0) + (sync?.photos ?? 0) + (sync?.games.count ?? 0) == 0 }
     var freeText: String? { totalBytes > 0 ? "\((totalBytes - usedBytes).formatted(.byteCount(style: .file))) free" : nil }
 }
 

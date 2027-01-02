@@ -2,6 +2,13 @@
 
 Newest first. "Seen" means seen on the emulated screen or in the app.
 
+## 2027-01-02
+
+- Movies and photos can be added in the app, in setup and in an iPod's settings. Movies the iPod cannot play are converted with the Mac's own setting for iPods; files the Mac cannot read and copy-protected ones are skipped with a reason. Each folder with photos becomes an album. Tried with made-up files: conversion, skipping, albums, repeated syncs, removing files, and a sync after a folder changed. The originals did not change. An iPod saved by the version before this still loads.
+- Movies and photos were seen on both models: six movies on the 5.5G, one copied and two converted on the 5G, and albums, thumbnails and full-screen photos on both. One movie was played in the app's window and the rest in the same emulator without a window. Not checked: choosing the folders with the Mac's folder chooser (they were written into the test iPods' settings), Stop, a sync while the iPod is on, long or copy-protected movies, and sound by ear.
+- The first sync on a busy Mac took about seven minutes for a few small files, about four of them reading the Music library for covers. The same sync later took 18 seconds.
+- Music syncs no longer delete movies, and movies added with `ipodfiles add` stay. Games from setup are no longer deleted by the next sync. A suspended iPod's saved state now goes just before its disk first changes, also when a keybag is installed.
+
 ## 2026-12-26
 
 - Version 0.2.1 fixes the cover search. In 0.2.0, a Music app that failed to open could leave an iPod's disk inconsistent, quitting could hang for up to ten minutes, Music could be closed while someone was using it, and covers missed after a failure were not looked for again. Songs are now saved before the search starts. Quitting was tested while the Music library was being read, while Music was opening and while it was answering: the app closed within 16 seconds, Music closed too, all 1,650 songs stayed, and a later search found the rest. A Music app that fails to open was not reproduced.
@@ -18,9 +25,9 @@ Newest first. "Seen" means seen on the emulated screen or in the app.
 
 ## Known gaps
 
-- Movies have not been checked on the 5G.
+- On the 5G, pausing and seeking in movies, and slideshows, have not been checked.
 - iTunes Store games are listed but stay locked without a matching keybag file. The app can install one, but does not include it.
-- Movies and photos cannot be added in the app ([#10](https://github.com/oliverames/ipod-simulator/issues/10)).
-- Photos have not been checked on the 5G.
+- The app copies TV shows and music videos as movies.
+- An iPod takes at most 6,213 photos, because each size of picture is kept in one file.
 - About shows no model number.
 - The emulated iPod does not sleep.

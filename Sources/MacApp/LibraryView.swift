@@ -23,7 +23,7 @@ struct LibraryView: View {
         }
         .focusedSceneValue(\.newIPod) { adding = true }
         .focusedSceneValue(\.chosen, selection)
-        .sheet(isPresented: $adding) { Assistant { id in selection = id; if store[id]?.music.isEmpty == true && store[id]?.games.isEmpty == true { openWindow(id: "iPod", value: id) } } }
+        .sheet(isPresented: $adding) { Assistant { id in selection = id; if store[id]?.folders.isEmpty == true { openWindow(id: "iPod", value: id) } } }
         .sheet(item: Binding(get: { hub.renaming.flatMap { store[$0] } }, set: { if $0 == nil { hub.renaming = nil } })) { r in RenameSheet(name: r.name) { store.rename(r.id, $0) } }
         .confirmationDialog("Move \u{201C}\(hub.deleting.flatMap { store[$0]?.name } ?? "")\u{201D} to the Trash?", isPresented: Binding(get: { hub.deleting != nil }, set: { if !$0 { hub.deleting = nil } })) {
             Button("Move to Trash", role: .destructive) { if let d = hub.deleting { store.delete(d); selection = nil } }
@@ -80,7 +80,7 @@ struct LibraryView: View {
         Button(on ? "Show" : "Start", systemImage: on ? "macwindow" : "play") { open(r.id) }.disabled(syncing)
         if on { Button("Put Away", systemImage: "stop") { store.session(r.id).screen.window?.performClose(nil) } }
         if syncing { Button("Stop Sync", systemImage: "xmark") { store.syncs[r.id]?.cancel() } }
-        else { Button("Sync Now", systemImage: "arrow.triangle.2.circlepath") { store.sync(r.id) }.disabled(r.music.isEmpty && r.games.isEmpty) }
+        else { Button("Sync Now", systemImage: "arrow.triangle.2.circlepath") { store.sync(r.id) }.disabled(r.folders.isEmpty) }
         Divider()
         Button("Settings\u{2026}", systemImage: "slider.horizontal.3") { openWindow(id: "iPodSettings", value: r.id) }
         Button("Rename\u{2026}", systemImage: "pencil") { hub.renaming = r.id }

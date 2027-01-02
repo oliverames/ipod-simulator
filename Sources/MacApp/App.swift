@@ -136,7 +136,7 @@ struct MainCommands: Commands {
     }
     private var wheel: Bool { session.flatMap { store[$0.id]?.body } != .large }
     private var soundOn: Bool { session.flatMap { store[$0.id]?.sound } ?? true }
-    private var canSync: Bool { chosen.flatMap { store[$0] }.map { !($0.music.isEmpty && $0.games.isEmpty) && store.syncs[$0.id]?.isRunning != true } ?? false }
+    private var canSync: Bool { chosen.flatMap { store[$0] }.map { !$0.folders.isEmpty && store.syncs[$0.id]?.isRunning != true } ?? false }
 }
 
 private struct ControlItem: View {
