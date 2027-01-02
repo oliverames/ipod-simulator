@@ -33,7 +33,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
     <key>NSDocumentsFolderUsageDescription</key><string>To copy music and games from the folders you choose to your iPod.</string>
     <key>NSDownloadsFolderUsageDescription</key><string>To copy music and games from the folders you choose to your iPod.</string>
     <key>NSDesktopFolderUsageDescription</key><string>To copy from the folders you choose, and to save screenshots.</string>
-    <key>NSRemovableVolumesUsageDescription</key><string>To copy music and games from the folders you choose to your iPod.</string>
+    <key>NSRemovableVolumesUsageDescription</key><string>To add games to an iPod you connect, and to copy from the folders you choose.</string>
     <key>NSNetworkVolumesUsageDescription</key><string>To copy music and games from the folders you choose to your iPod.</string>
     <key>NSAppTransportSecurity</key>
     <dict>

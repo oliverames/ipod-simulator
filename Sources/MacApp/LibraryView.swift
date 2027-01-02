@@ -13,6 +13,7 @@ struct LibraryView: View {
         Group {
             if store.iPods.isEmpty { empty } else { grid }
         }
+        .safeAreaInset(edge: .top, spacing: 0) { RealIPodBar() }
         .frame(minWidth: 480, minHeight: 360)
         .navigationTitle("iPods")
         .navigationSubtitle(store.iPods.isEmpty ? "" : store.iPods.count == 1 ? "1 iPod" : "\(store.iPods.count) iPods")

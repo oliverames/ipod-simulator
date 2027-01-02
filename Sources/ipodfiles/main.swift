@@ -18,10 +18,26 @@ usage:
   ipodfiles put <disk image> <file> <path>            copy a file onto the iPod
   ipodfiles remove <disk image> <path>                delete a file or folder
 Use these only while the iPod is off.
+
+  ipodfiles connected                                 show the real iPods connected to this Mac
+  ipodfiles addgames <volume> <games folder>...       add games to a real iPod, and nothing else
 """
 func die(_ s: String) -> Never { FileHandle.standardError.write(Data((s + "\n").utf8)); exit(1) }
 let a = Array(CommandLine.arguments.dropFirst())
+if a == ["connected"] {
+    for p in ConnectedIPod.connected() {
+        print("\(p.volume.path)\t\(p.model?.rawValue ?? "5G or 5.5G"), software \(p.software ?? "unknown"), \(p.gameIDs.count) games, \(p.hasKeybag ? "keybag" : "no keybag"), \(p.freeBytes / 1_000_000) MB free\(p.isReadOnly ? ", read only" : "")")
+    }
+    exit(0)
+}
 guard a.count >= 2 else { die(usage) }
+if a[0] == "addgames", a.count > 2 {
+    guard var p = ConnectedIPod.connected().first(where: { $0.volume.path == a[1] }) else { die("No iPod with video is connected at \(a[1]).") }
+    let o = p.add(a.dropFirst(2).flatMap { Game.find(in: URL(fileURLWithPath: $0)) }.filter(\.runsOnVideo).map { GameOffer($0) })
+    print("added \(o.added.count), already there \(o.alreadyThere.count), no room for \(o.didNotFit.count)")
+    if let e = o.problem { die(e) }
+    exit(0)
+}
 do {
     let disk = try DiskImage(path: a[1])
     func urls() -> [URL] { a.dropFirst(2).map { URL(fileURLWithPath: $0) } }

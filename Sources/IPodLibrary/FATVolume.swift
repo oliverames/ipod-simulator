@@ -74,6 +74,16 @@ public final class FATVolume {
         return Data(contents(e.cluster).prefix(e.size))
     }
 
+    /// Copies a folder and everything in it to the Mac.
+    public func copyOut(_ path: String, to folder: URL) throws {
+        let all = try list(path)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for e in all {
+            let from = path + "/" + e.name, to = folder.appendingPathComponent(e.name)
+            if e.isDirectory { try copyOut(from, to: to) } else { try read(from).write(to: to) }
+        }
+    }
+
     // MARK: Writing
 
     public func createDirectory(_ path: String) throws {
