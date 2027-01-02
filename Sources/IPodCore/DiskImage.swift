@@ -5,6 +5,8 @@ public final class DiskImage: BlockStorage {
     public let sectorCount: Int
     public let physicalSectorSize: Int
     private let descriptor: Int32
+    /// Called once, just before the disk first changes. A suspended iPod remembers the old disk, so its saved state has to go by then.
+    public var beforeFirstWrite: (() -> Void)?
 
     public init(path: String) throws {
         let fd = open(path, O_RDWR)
@@ -24,6 +26,7 @@ public final class DiskImage: BlockStorage {
         if n < count * 512 { memset(buffer + n, 0, count * 512 - n) }
     }
     public func write(sector: Int, count: Int, from buffer: UnsafeRawPointer) {
+        if let f = beforeFirstWrite { beforeFirstWrite = nil; f() }
         _ = pwrite(descriptor, buffer, count * 512, off_t(sector) * 512)
     }
 

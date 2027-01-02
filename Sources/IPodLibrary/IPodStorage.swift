@@ -1,6 +1,12 @@
 import Foundation
 import IPodCore
 
+/// Photos from one folder on the Mac, each named by its original's path, size and date.
+public struct PhotoAlbum: Codable, Equatable, Sendable {
+    public var name: String, photos: [String]
+    public init(name: String, photos: [String]) { self.name = name; self.photos = photos }
+}
+
 /// The music, pictures and notes on one iPod disk.
 public final class IPodStorage {
     private struct Contents: Codable {
@@ -50,6 +56,11 @@ public final class IPodStorage {
         contents.tracks[i].artwork = contents.covers[key]
     }
 
+    /// What a folder sync has to take off: songs or movies whose original is gone. The other kinds stay, and so do movies that were added one by one.
+    public func outdated(_ media: Track.Media, keeping wanted: Set<String>) -> Set<Int> {
+        Set(tracks.filter { $0.media == media && !wanted.contains($0.source) && (media == .song || $0.isFromFolder) }.map(\.id))
+    }
+
     public func remove(_ ids: Set<Int>) throws {
         for t in contents.tracks where ids.contains(t.id) { try volume.remove(t.file) }
         contents.tracks.removeAll { ids.contains($0.id) }
@@ -93,23 +104,25 @@ public final class IPodStorage {
     public func gamesOnIPod() -> [String] { ((try? volume.list(Self.games)) ?? []).filter(\.isDirectory).map(\.name) }
     public func removeGame(_ id: String) throws { try volume.remove(Self.games + "/" + id); volume.flush() }
 
-    /// Replaces the photo library. Each photo holds its pictures in the order of `Thumbnails.photos`.
-    public func setPhotos(_ albums: [(name: String, photos: [[Data]])]) throws {
+    private static let photoIndex = control + "/iPodSimPhotos.json"
+
+    /// The albums that `setPhotos` last wrote.
+    public var photoAlbums: [PhotoAlbum] { (try? volume.read(Self.photoIndex)).flatMap { try? JSONDecoder().decode([PhotoAlbum].self, from: $0) } ?? [] }
+
+    /// Replaces the photo library. There is one file for each of `Thumbnails.photos`, which holds that size of every photo, album after album.
+    public func setPhotos(_ albums: [PhotoAlbum], pictures: [URL]) throws {
+        // The index goes first and comes back last, so an interrupted change is done again.
+        try volume.remove(Self.photoIndex)
         try volume.remove("Photos")
-        var images: [Thumbnails.Image] = [], lists: [Thumbnails.Album] = [], files = [Data](repeating: Data(), count: Thumbnails.photos.count)
-        for a in albums {
-            var ids: [Int] = []
-            for p in a.photos {
-                let n = images.count
-                images.append(.init(id: 100 + n, key: UInt64(100 + n), position: n, date: Date()))
-                ids.append(100 + n)
-                for i in files.indices { files[i].append(p[i]) }
-            }
-            lists.append(.init(name: a.name, images: ids))
+        let count = albums.reduce(0) { $0 + $1.photos.count }
+        if count > 0 {
+            let images = (0..<count).map { Thumbnails.Image(id: 100 + $0, key: UInt64(100 + $0), position: $0, date: Date()) }
+            var lists = [Thumbnails.Album(name: "Photo Library", images: images.map(\.id))], next = 100
+            for a in albums { lists.append(.init(name: a.name, images: Array(next..<next + a.photos.count))); next += a.photos.count }
+            for (f, file) in zip(Thumbnails.photos, pictures) { try volume.copy(from: file, to: "Photos/Thumbs/F\(f.id)_1.ithmb") }
+            try volume.write("Photos/Photo Database", Thumbnails.encode(images, Thumbnails.photos, albums: lists, folder: ":Thumbs"))
+            try volume.write(Self.photoIndex, JSONEncoder().encode(albums))
         }
-        lists.insert(.init(name: "Photo Library", images: images.map(\.id)), at: 0)
-        for (f, d) in zip(Thumbnails.photos, files) { try volume.write("Photos/Thumbs/F\(f.id)_1.ithmb", d) }
-        try volume.write("Photos/Photo Database", Thumbnails.encode(images, Thumbnails.photos, albums: lists, folder: ":Thumbs"))
         volume.flush()
     }
 
